@@ -1,4 +1,4 @@
-import { Menu, Bell, Clock, X, User, LogOut, ArrowRightLeft, AlertTriangle, Briefcase, Calendar, Sparkles, ArrowRight } from 'lucide-react';
+import { Menu, Bell, Clock, X, User, LogOut, ArrowRightLeft, AlertTriangle, Briefcase, Calendar, Sparkles, ArrowRight, MapPin, AlertCircle } from 'lucide-react';
 import { useData } from '../context/DataContext';
 import { useSettings } from '../context/SettingsContext';
 import { calculateLatePunchIn } from '../utils/attendanceUtils';
@@ -31,10 +31,28 @@ export function Header({
   const [showProfileMenu, setShowProfileMenu] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
   const [selectedJobId, setSelectedJobId] = useState<string>('');
+  const [geoRestrictionsEnabled, setGeoRestrictionsEnabled] = useState<boolean>(false);
+  const [punchPincode, setPunchPincode] = useState<string>('');
+  const [punchError, setPunchError] = useState<string | null>(null);
+  const [showManagerPinModal, setShowManagerPinModal] = useState<boolean>(false);
+  const [isPunchingOut, setIsPunchingOut] = useState<boolean>(false);
   const [lateWarningAlert, setLateWarningAlert] = useState<{ note: string; lateMins: number; penalty: number; action: string } | null>(null);
+
+  useEffect(() => {
+    if (isAdmin) return;
+    fetch('/api/auth/restrictions-policy')
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => {
+        if (data && typeof data.enableGeoRestrictions === 'boolean') {
+          setGeoRestrictionsEnabled(data.enableGeoRestrictions);
+        }
+      })
+      .catch(() => {});
+  }, [isAdmin, showJobModal, showManagerPinModal]);
 
   const notificationRef = useRef<HTMLDivElement>(null);
   const profileRef = useRef<HTMLDivElement>(null);
+  const isPunchingOutRef = useRef<boolean>(false);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -364,167 +382,168 @@ export function Header({
   const isPunchedInOrActive = isPunchedIn || Boolean(activeJobTracker);
 
   const handlePunchOut = async () => {
-    if (!isPunchedInOrActive) return;
+    if (!isPunchedInOrActive || isPunchingOutRef.current) return;
+    isPunchingOutRef.current = true;
+    setIsPunchingOut(true);
     setIsPunchedIn(false);
-    const endTime = Date.now();
-    const sessionStartTime = activeJobTracker?.startTime || punchInTime || endTime;
-    const sessionDuration = Math.max(0, Math.floor((endTime - sessionStartTime) / 1000));
-    
-    let finalJobId = 'N/A';
-    let finalJobTitle = 'N/A';
-
-    if (activeJobTracker) {
-      finalJobId = activeJobTracker.jobId;
-      const job = jobs.find(j => j.id === finalJobId);
-      if (job) {
-        finalJobTitle = job.title;
-        await updateJob(finalJobId, { trackedTime: (job.trackedTime || 0) + sessionDuration, status: 'Pending', startedAt: null });
-      } else if (finalJobId.startsWith('activity-') || finalJobId.startsWith('fd-')) {
-        const duty = (fieldDuties || []).find(d => d.id === finalJobId);
-        if (duty) finalJobTitle = duty.name;
-        else finalJobTitle = 'Field Duty';
-      } else {
-        finalJobTitle = 'General Work';
-      }
-      setActiveJobTracker(null);
-    } else if (isManager) {
-      finalJobId = 'manager-shift';
-      finalJobTitle = 'Management & Supervision';
-    }
-
-    // Resolve current user
-    const loggedStaffId = currentUser?.id || staff[0]?.id || '1';
-    const loggedStaffName = currentUser?.name || staff.find(s => s.id === loggedStaffId)?.name || 'Unknown';
-
-    // Save only the current job/shift session to Work Logs (switched jobs were already logged on switch)
-    const todayStr = localDateStr(endTime);
-    const checkOutStr = new Date(endTime).toTimeString().slice(0, 5);
-    const checkInStr = punchInTime ? new Date(punchInTime).toTimeString().slice(0, 5) : checkOutStr;
-
-    await addWorkLog({
-      staff_id: loggedStaffId,
-      staff_name: loggedStaffName,
-      job_id: finalJobId,
-      job_title: finalJobTitle,
-      date: todayStr,
-      start_time: sessionStartTime,
-      end_time: endTime,
-      duration: sessionDuration,
-      hours: sessionDuration / 3600
-    });
-
-    // Save attendance check-out to DB via API and clear job binding from closed punch
-    const newPunchSession = { in: checkInStr, out: checkOutStr, jobId: null, jobStartedAt: null };
-    const existingRecord = attendance.find(a => (a.staffId || a.staff_id) === loggedStaffId && a.date === todayStr);
-
-    if (existingRecord) {
-      const existingPunches = existingRecord.punches || [];
-      let hasClosedActive = false;
-      const newPunches = existingPunches.map((p: any) => {
-        if (!p.out) {
-          hasClosedActive = true;
-          return { ...p, out: checkOutStr, jobId: null, jobStartedAt: null };
-        }
-        return p;
-      });
-      if (!hasClosedActive) {
-        newPunches.push(newPunchSession);
-      }
-      await updateAttendance(existingRecord.id, {
-        status: 'Present',
-        check_in: existingRecord.checkIn || existingRecord.check_in || checkInStr,
-        check_out: checkOutStr,
-        punches: newPunches
-      });
-    } else {
-      await addAttendance({
-        staff_id: loggedStaffId,
-        staff_name: loggedStaffName,
-        date: todayStr,
-        status: 'Present',
-        check_in: checkInStr,
-        check_out: checkOutStr,
-        punches: [newPunchSession]
-      });
-    }
-
-    // Auto-sync Daily Progress report for today
     try {
-      const addedHours = sessionDuration > 0 ? (Number((sessionDuration / 3600).toFixed(1)) || 0.1) : 0;
-      const existingProg = (dailyProgressRecords || []).find((p: any) => 
-        ((p.employeeName || p.employee_name)?.toLowerCase() === loggedStaffName.toLowerCase()) && p.date === todayStr
-      );
-      if (isManager) {
-        if (existingProg) {
-          const currentTasksDone = Array.isArray(existingProg.tasksDone || existingProg.tasks_done) ? (existingProg.tasksDone || existingProg.tasks_done) : [];
-          const updatedTasksDone = Array.from(new Set([...currentTasksDone, 'Management & Supervision']));
-          const updatedHours = Number(((existingProg.hoursLogged || existingProg.hours_logged || 0) + addedHours).toFixed(1));
-          await updateDailyProgress(existingProg.id, {
-            tasks_done: updatedTasksDone,
-            hours_logged: updatedHours
-          });
-        } else {
-          await addDailyProgress({
-            employee_name: loggedStaffName,
-            role: currentUser?.role || 'Manager',
-            date: todayStr,
-            tasks_done: ['Management & Supervision'],
-            tasks_pending: [],
-            hours_logged: addedHours,
-            verification_status: 'Pending',
-            rating: 0
-          });
-        }
-      } else {
-        if (existingProg) {
-          const currentTasksDone = Array.isArray(existingProg.tasksDone || existingProg.tasks_done) ? (existingProg.tasksDone || existingProg.tasks_done) : [];
-          const updatedTasksDone = Array.from(new Set([...currentTasksDone, finalJobTitle]));
-          const updatedHours = Number(((existingProg.hoursLogged || existingProg.hours_logged || 0) + addedHours).toFixed(1));
-          await updateDailyProgress(existingProg.id, {
-            tasks_done: updatedTasksDone,
-            hours_logged: updatedHours
-          });
-        } else {
-          await addDailyProgress({
-            employee_name: loggedStaffName,
-            role: currentUser?.role || 'Staff Member',
-            date: todayStr,
-            tasks_done: [finalJobTitle],
-            tasks_pending: [],
-            hours_logged: addedHours,
-            verification_status: 'Pending',
-            rating: 0
-          });
-        }
-      }
-    } catch (err) {
-      console.error('Failed to auto-sync daily progress:', err);
-    }
+      const endTime = Date.now();
+      const sessionStartTime = activeJobTracker?.startTime || punchInTime || endTime;
+      const sessionDuration = Math.max(0, Math.floor((endTime - sessionStartTime) / 1000));
+      
+      let finalJobId = 'N/A';
+      let finalJobTitle = 'N/A';
 
-    setPunchInTime(null);
-  };
-
-  const handlePunchToggle = async () => {
-    if (isPunchedInOrActive) {
-      await handlePunchOut();
-    } else {
-      // Punch In: Employee must select a job; Manager does not require job selection
-      const now = Date.now();
-      setIsPunchedIn(true);
-      setPunchInTime(now);
-      if (isEmployee) {
-        setShowJobModal(true);
-        setIsPunchInModalOpen(true);
+      if (activeJobTracker) {
+        finalJobId = activeJobTracker.jobId;
+        const job = jobs.find(j => j.id === finalJobId);
+        if (job) {
+          finalJobTitle = job.title;
+          await updateJob(finalJobId, { trackedTime: (job.trackedTime || 0) + sessionDuration, status: 'Pending', startedAt: null });
+        } else if (finalJobId.startsWith('activity-') || finalJobId.startsWith('fd-')) {
+          const duty = (fieldDuties || []).find(d => d.id === finalJobId);
+          if (duty) finalJobTitle = duty.name;
+          else finalJobTitle = 'Field Duty';
+        } else {
+          finalJobTitle = 'General Work';
+        }
+        setActiveJobTracker(null);
+      } else if (isManager) {
+        finalJobId = 'manager-shift';
+        finalJobTitle = 'Management & Supervision';
       }
 
-      // Save attendance check-in to DB via API
+      // Resolve current user
       const loggedStaffId = currentUser?.id || staff[0]?.id || '1';
       const loggedStaffName = currentUser?.name || staff.find(s => s.id === loggedStaffId)?.name || 'Unknown';
-      const todayStr = localDateStr(now);
-      const checkInStr = new Date(now).toTimeString().slice(0, 5);
 
+      // Save only the current job/shift session to Work Logs (switched jobs were already logged on switch)
+      const todayStr = localDateStr(endTime);
+      const checkOutStr = new Date(endTime).toTimeString().slice(0, 5);
+      const checkInStr = punchInTime ? new Date(punchInTime).toTimeString().slice(0, 5) : checkOutStr;
+
+      await addWorkLog({
+        staff_id: loggedStaffId,
+        staff_name: loggedStaffName,
+        job_id: finalJobId,
+        job_title: finalJobTitle,
+        date: todayStr,
+        start_time: sessionStartTime,
+        end_time: endTime,
+        duration: sessionDuration,
+        hours: sessionDuration / 3600
+      });
+
+      // Save attendance check-out to DB via API and clear job binding from closed punch
+      const newPunchSession = { in: checkInStr, out: checkOutStr, jobId: null, jobStartedAt: null };
       const existingRecord = attendance.find(a => (a.staffId || a.staff_id) === loggedStaffId && a.date === todayStr);
 
+      try {
+        if (existingRecord) {
+          const existingPunches = existingRecord.punches || [];
+          let hasClosedActive = false;
+          const newPunches = existingPunches.map((p: any) => {
+            if (!p.out) {
+              hasClosedActive = true;
+              return { ...p, out: checkOutStr, jobId: null, jobStartedAt: null };
+            }
+            return p;
+          });
+          if (!hasClosedActive) {
+            newPunches.push(newPunchSession);
+          }
+          await updateAttendance(existingRecord.id, {
+            status: 'Present',
+            check_in: existingRecord.checkIn || existingRecord.check_in || checkInStr,
+            check_out: checkOutStr,
+            punches: newPunches,
+            is_punch: true
+          });
+        } else {
+          await addAttendance({
+            staff_id: loggedStaffId,
+            staff_name: loggedStaffName,
+            date: todayStr,
+            status: 'Present',
+            check_in: checkInStr,
+            check_out: checkOutStr,
+            punches: [newPunchSession],
+            is_punch: true
+          });
+        }
+      } catch (err: any) {
+        alert(err?.message || 'Unable to save punch-out due to access restrictions.');
+      }
+
+      // Auto-sync Daily Progress report for today
+      try {
+        const addedHours = sessionDuration > 0 ? (Number((sessionDuration / 3600).toFixed(1)) || 0.1) : 0;
+        const existingProg = (dailyProgressRecords || []).find((p: any) => 
+          ((p.employeeName || p.employee_name)?.toLowerCase() === loggedStaffName.toLowerCase()) && p.date === todayStr
+        );
+        if (isManager) {
+          if (existingProg) {
+            const currentTasksDone = Array.isArray(existingProg.tasksDone || existingProg.tasks_done) ? (existingProg.tasksDone || existingProg.tasks_done) : [];
+            const updatedTasksDone = Array.from(new Set([...currentTasksDone, 'Management & Supervision']));
+            const updatedHours = Number(((existingProg.hoursLogged || existingProg.hours_logged || 0) + addedHours).toFixed(1));
+            await updateDailyProgress(existingProg.id, {
+              tasks_done: updatedTasksDone,
+              hours_logged: updatedHours
+            });
+          } else {
+            await addDailyProgress({
+              employee_name: loggedStaffName,
+              role: currentUser?.role || 'Manager',
+              date: todayStr,
+              tasks_done: ['Management & Supervision'],
+              tasks_pending: [],
+              hours_logged: addedHours,
+              verification_status: 'Pending',
+              rating: 0
+            });
+          }
+        } else {
+          if (existingProg) {
+            const currentTasksDone = Array.isArray(existingProg.tasksDone || existingProg.tasks_done) ? (existingProg.tasksDone || existingProg.tasks_done) : [];
+            const updatedTasksDone = Array.from(new Set([...currentTasksDone, finalJobTitle]));
+            const updatedHours = Number(((existingProg.hoursLogged || existingProg.hours_logged || 0) + addedHours).toFixed(1));
+            await updateDailyProgress(existingProg.id, {
+              tasks_done: updatedTasksDone,
+              hours_logged: updatedHours
+            });
+          } else {
+            await addDailyProgress({
+              employee_name: loggedStaffName,
+              role: currentUser?.role || 'Staff Member',
+              date: todayStr,
+              tasks_done: [finalJobTitle],
+              tasks_pending: [],
+              hours_logged: addedHours,
+              verification_status: 'Pending',
+              rating: 0
+            });
+          }
+        }
+      } catch (err) {
+        console.error('Failed to auto-sync daily progress:', err);
+      }
+
+      setPunchInTime(null);
+    } finally {
+      isPunchingOutRef.current = false;
+      setIsPunchingOut(false);
+    }
+  };
+
+  const executeManagerPunchIn = async (pinCode?: string) => {
+    const now = Date.now();
+    const loggedStaffId = currentUser?.id || staff[0]?.id || '1';
+    const loggedStaffName = currentUser?.name || staff.find(s => s.id === loggedStaffId)?.name || 'Unknown';
+    const todayStr = localDateStr(now);
+    const checkInStr = new Date(now).toTimeString().slice(0, 5);
+    const existingRecord = attendance.find(a => (a.staffId || a.staff_id) === loggedStaffId && a.date === todayStr);
+
+    try {
       if (existingRecord) {
         const existingPunches = existingRecord.punches || [];
         const closedPunches = existingPunches.map((p: any) => {
@@ -539,7 +558,9 @@ export function Header({
           is_late: existingRecord.isLate || existingRecord.is_late || false,
           late_minutes: existingRecord.lateMinutes || existingRecord.late_minutes || 0,
           penalty_amount: existingRecord.penaltyAmount || existingRecord.penalty_amount || 0,
-          warning_note: existingRecord.warningNote || existingRecord.warning_note || ''
+          warning_note: existingRecord.warningNote || existingRecord.warning_note || '',
+          pincode: pinCode || undefined,
+          is_punch: true
         });
       } else {
         const loggedStaff = staff.find((s: any) => s.id === (currentUser?.id || '') || (s.email && s.email.toLowerCase() === currentUser?.email?.toLowerCase()));
@@ -554,15 +575,6 @@ export function Header({
           latePenaltyAmount
         );
 
-        if (lateCalc.isLate) {
-          setLateWarningAlert({
-            note: lateCalc.warningNote,
-            lateMins: lateCalc.lateMinutes,
-            penalty: lateCalc.penaltyAmount,
-            action: latePenaltyAction
-          });
-        }
-
         await addAttendance({
           staff_id: loggedStaffId,
           staff_name: loggedStaffName,
@@ -574,9 +586,54 @@ export function Header({
           is_late: lateCalc.isLate,
           late_minutes: lateCalc.lateMinutes,
           penalty_amount: lateCalc.penaltyAmount,
-          warning_note: lateCalc.warningNote
+          warning_note: lateCalc.warningNote,
+          pincode: pinCode || undefined,
+          is_punch: true
         });
+
+        if (lateCalc.isLate) {
+          setLateWarningAlert({
+            note: lateCalc.warningNote,
+            lateMins: lateCalc.lateMinutes,
+            penalty: lateCalc.penaltyAmount,
+            action: latePenaltyAction
+          });
+        }
       }
+      setIsPunchedIn(true);
+      setPunchInTime(now);
+      setShowManagerPinModal(false);
+      setPunchPincode('');
+      setPunchError(null);
+    } catch (err: any) {
+      const msg = err?.message || 'Unable to punch in due to access restrictions.';
+      if (typeof msg === 'string' && msg.toLowerCase().includes('pin code')) {
+        setGeoRestrictionsEnabled(true);
+        setPunchError(msg);
+        setShowManagerPinModal(true);
+      } else {
+        setPunchError(msg);
+        if (!showManagerPinModal) alert(msg);
+      }
+    }
+  };
+
+  const handlePunchToggle = async () => {
+    if (isPunchedInOrActive) {
+      await handlePunchOut();
+    } else {
+      setPunchError(null);
+      setPunchPincode('');
+      if (isEmployee) {
+        setShowJobModal(true);
+        setIsPunchInModalOpen(true);
+        return;
+      }
+      if (geoRestrictionsEnabled) {
+        setShowManagerPinModal(true);
+        return;
+      }
+      await executeManagerPunchIn();
     }
   };
 
@@ -617,89 +674,113 @@ export function Header({
 
   const confirmPunchIn = async () => {
     if (!selectedJobId) return;
+    setPunchError(null);
+    if (!isPunchedIn && geoRestrictionsEnabled && !punchPincode.trim()) {
+      setPunchError('Please enter your 6-digit Location PIN code to punch in.');
+      return;
+    }
+
     const now = Date.now();
+    // Resolve current user
+    const loggedStaffId = currentUser?.id || staff[0]?.id || '1';
+    const loggedStaffName = currentUser?.name || staff.find(s => s.id === loggedStaffId)?.name || 'Unknown';
+
+    // Save attendance check-in to DB via API BEFORE marking user punched in
+    const todayStr = localDateStr(now);
+    const checkInStr = new Date(now).toTimeString().slice(0, 5);
+    const existingRecord = attendance.find(a => (a.staffId || a.staff_id) === loggedStaffId && a.date === todayStr);
+
+    let lateCalcToAlert: { note: string; lateMins: number; penalty: number; action: string } | null = null;
+
+    try {
+      if (existingRecord) {
+        const existingPunches = existingRecord.punches || [];
+        let updatedActive = false;
+        const updatedPunches = existingPunches.map((p: any) => {
+          if (!p.out) {
+            updatedActive = true;
+            return { ...p, jobId: selectedJobId, jobStartedAt: now };
+          }
+          return p;
+        });
+        const newPunches = updatedActive ? updatedPunches : [...updatedPunches, { in: checkInStr, out: '', jobId: selectedJobId, jobStartedAt: now }];
+        await updateAttendance(existingRecord.id, {
+          status: existingRecord.status || 'Present',
+          check_in: existingRecord.checkIn || existingRecord.check_in || checkInStr,
+          punches: newPunches,
+          is_late: existingRecord.isLate || existingRecord.is_late || false,
+          late_minutes: existingRecord.lateMinutes || existingRecord.late_minutes || 0,
+          penalty_amount: existingRecord.penaltyAmount || existingRecord.penalty_amount || 0,
+          warning_note: existingRecord.warningNote || existingRecord.warning_note || '',
+          pincode: punchPincode.trim() || undefined,
+          is_punch: true
+        });
+      } else {
+        const loggedStaff = staff.find((s: any) => s.id === (currentUser?.id || '') || (s.email && s.email.toLowerCase() === currentUser?.email?.toLowerCase()));
+        const effectiveStartTime = loggedStaff?.officeStartTime || loggedStaff?.office_start_time || (currentUser as any)?.officeStartTime || officeStartTime;
+
+        const lateCalc = calculateLatePunchIn(
+          checkInStr,
+          effectiveStartTime,
+          lateBufferMinutes,
+          enableLatePenalty,
+          latePenaltyAction,
+          latePenaltyAmount
+        );
+
+        await addAttendance({
+          staff_id: loggedStaffId,
+          staff_name: loggedStaffName,
+          date: todayStr,
+          status: lateCalc.status || 'Present',
+          check_in: checkInStr,
+          check_out: '',
+          punches: [{ in: checkInStr, out: '', jobId: selectedJobId, jobStartedAt: now }],
+          is_late: lateCalc.isLate,
+          late_minutes: lateCalc.lateMinutes,
+          penalty_amount: lateCalc.penaltyAmount,
+          warning_note: lateCalc.warningNote,
+          pincode: punchPincode.trim() || undefined,
+          is_punch: true
+        });
+
+        if (lateCalc.isLate) {
+          lateCalcToAlert = {
+            note: lateCalc.warningNote,
+            lateMins: lateCalc.lateMinutes,
+            penalty: lateCalc.penaltyAmount,
+            action: latePenaltyAction
+          };
+        }
+      }
+    } catch (err: any) {
+      const msg = err?.message || 'Unable to punch in due to access restrictions.';
+      if (typeof msg === 'string' && msg.toLowerCase().includes('pin code')) {
+        setGeoRestrictionsEnabled(true);
+      }
+      setPunchError(msg);
+      return;
+    }
+
     setIsPunchedIn(true);
     if (!punchInTime) {
       setPunchInTime(now);
     }
     setActiveJobTracker({ jobId: selectedJobId, startTime: now });
-    
-    if (!selectedJobId.startsWith('activity-')) {
+
+    if (!selectedJobId.startsWith('activity-') && !selectedJobId.startsWith('fd-')) {
       await updateJob(selectedJobId, { status: 'Progress', startedAt: new Date(now).toISOString() });
     }
-    
+
+    if (lateCalcToAlert) {
+      setLateWarningAlert(lateCalcToAlert);
+    }
+
     setShowJobModal(false);
     setIsPunchInModalOpen(false);
     setSelectedJobId('');
-
-    // Resolve current user
-    const loggedStaffId = currentUser?.id || staff[0]?.id || '1';
-    const loggedStaffName = currentUser?.name || staff.find(s => s.id === loggedStaffId)?.name || 'Unknown';
-
-    // Save attendance check-in to DB via API
-    const todayStr = localDateStr(now);
-    const checkInStr = new Date(now).toTimeString().slice(0, 5);
-
-    const existingRecord = attendance.find(a => (a.staffId || a.staff_id) === loggedStaffId && a.date === todayStr);
-
-    if (existingRecord) {
-      // Subsequent punch-in of the day: attach jobId to active punch or add new punch
-      const existingPunches = existingRecord.punches || [];
-      let updatedActive = false;
-      const updatedPunches = existingPunches.map((p: any) => {
-        if (!p.out) {
-          updatedActive = true;
-          return { ...p, jobId: selectedJobId, jobStartedAt: now };
-        }
-        return p;
-      });
-      const newPunches = updatedActive ? updatedPunches : [...updatedPunches, { in: checkInStr, out: '', jobId: selectedJobId, jobStartedAt: now }];
-      await updateAttendance(existingRecord.id, {
-        status: existingRecord.status || 'Present',
-        check_in: existingRecord.checkIn || existingRecord.check_in || checkInStr,
-        punches: newPunches,
-        is_late: existingRecord.isLate || existingRecord.is_late || false,
-        late_minutes: existingRecord.lateMinutes || existingRecord.late_minutes || 0,
-        penalty_amount: existingRecord.penaltyAmount || existingRecord.penalty_amount || 0,
-        warning_note: existingRecord.warningNote || existingRecord.warning_note || ''
-      });
-    } else {
-      // First punch-in of the day: calculate late status
-      const loggedStaff = staff.find((s: any) => s.id === (currentUser?.id || '') || (s.email && s.email.toLowerCase() === currentUser?.email?.toLowerCase()));
-      const effectiveStartTime = loggedStaff?.officeStartTime || loggedStaff?.office_start_time || (currentUser as any)?.officeStartTime || officeStartTime;
-
-      const lateCalc = calculateLatePunchIn(
-        checkInStr,
-        effectiveStartTime,
-        lateBufferMinutes,
-        enableLatePenalty,
-        latePenaltyAction,
-        latePenaltyAmount
-      );
-
-      if (lateCalc.isLate) {
-        setLateWarningAlert({
-          note: lateCalc.warningNote,
-          lateMins: lateCalc.lateMinutes,
-          penalty: lateCalc.penaltyAmount,
-          action: latePenaltyAction
-        });
-      }
-
-      await addAttendance({
-        staff_id: loggedStaffId,
-        staff_name: loggedStaffName,
-        date: todayStr,
-        status: lateCalc.status || 'Present',
-        check_in: checkInStr,
-        check_out: '',
-        punches: [{ in: checkInStr, out: '', jobId: selectedJobId, jobStartedAt: now }],
-        is_late: lateCalc.isLate,
-        late_minutes: lateCalc.lateMinutes,
-        penalty_amount: lateCalc.penaltyAmount,
-        warning_note: lateCalc.warningNote
-      });
-    }
+    setPunchPincode('');
+    setPunchError(null);
   };
 
   const handleSwitchJob = async () => {
@@ -856,7 +937,8 @@ export function Header({
           <button 
             id="punch-toggle-btn"
             onClick={handlePunchToggle}
-            className={`flex items-center gap-2 px-4 py-1.5 rounded-full font-bold text-sm transition-all shadow-sm cursor-pointer ${
+            disabled={isPunchingOut}
+            className={`flex items-center gap-2 px-4 py-1.5 rounded-full font-bold text-sm transition-all shadow-sm cursor-pointer disabled:opacity-60 ${
               isPunchedInOrActive 
                 ? 'bg-rose-100 text-rose-700 border border-rose-200 hover:bg-rose-200' 
                 : 'bg-emerald-100 text-emerald-700 border border-emerald-200 hover:bg-emerald-200'
@@ -1069,6 +1151,33 @@ export function Header({
                   ))}
                 </optgroup>
               </select>
+
+              {!isPunchedIn && !activeJobTracker && geoRestrictionsEnabled && (
+                <div className="space-y-1">
+                  <label className="block text-xs font-bold text-gray-600 uppercase tracking-wider">
+                    Location PIN Code (6 digits)
+                  </label>
+                  <div className="relative">
+                    <MapPin className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={punchPincode}
+                      onChange={(e) => setPunchPincode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="e.g. 380009"
+                      className="w-full pl-9 pr-3 py-2.5 border border-gray-200 rounded-xl text-sm font-mono font-bold tracking-wider focus:outline-none focus:ring-2 focus:ring-primary/50 text-gray-800 bg-white"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {punchError && (
+                <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 font-semibold flex items-start gap-2 animate-in fade-in">
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <span>{punchError}</span>
+                </div>
+              )}
               
               <div className="p-3 bg-amber-50/80 border border-amber-200/70 rounded-xl text-xs text-amber-800 flex items-start gap-2">
                 <span className="shrink-0 text-base">💡</span>
@@ -1099,6 +1208,62 @@ export function Header({
               >
                 <ArrowRightLeft className="w-4 h-4" />
                 {activeJobTracker ? 'Switch Duty' : isPunchedIn ? 'Confirm & Start Job' : 'Confirm Punch In'}
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
+
+      {/* Manager Geo PIN Verification Modal for Punch In */}
+      {showManagerPinModal && createPortal(
+        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm animate-in fade-in duration-200">
+          <div className="bg-white rounded-2xl max-w-sm w-full p-5 shadow-2xl border border-gray-100 animate-in zoom-in-95 duration-200 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-gray-800 flex items-center gap-2">
+                <MapPin className="w-4 h-4 text-primary" /> Verify Location PIN to Punch In
+              </h3>
+              <button
+                type="button"
+                onClick={() => { setShowManagerPinModal(false); setPunchError(null); }}
+                className="text-gray-400 hover:text-gray-600 p-1 rounded-lg hover:bg-gray-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-gray-600 mb-1.5">6-Digit Location PIN Code</label>
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={6}
+                value={punchPincode}
+                onChange={(e) => setPunchPincode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                placeholder="e.g. 380009"
+                className="w-full px-3.5 py-2.5 border border-gray-200 rounded-xl text-sm font-mono font-bold tracking-wider focus:outline-none focus:ring-2 focus:ring-primary/50"
+              />
+            </div>
+            {punchError && (
+              <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 font-semibold flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <span>{punchError}</span>
+              </div>
+            )}
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => { setShowManagerPinModal(false); setPunchError(null); }}
+                className="px-4 py-2 text-xs font-semibold text-gray-600 hover:bg-gray-100 rounded-xl cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => executeManagerPunchIn(punchPincode.trim())}
+                disabled={!punchPincode.trim()}
+                className="px-4 py-2 text-xs font-bold bg-primary hover:bg-primary/90 text-white rounded-xl disabled:opacity-50 cursor-pointer"
+              >
+                Confirm Punch In
               </button>
             </div>
           </div>

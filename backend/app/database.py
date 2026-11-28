@@ -314,6 +314,13 @@ async def init_db():
                     except Exception as e:
                         print(f"⚠️ Column addition notice for projects.{col_name}: {e}")
 
+        if "work_logs" in inspector.get_table_names():
+            for col_name in ("start_time", "end_time"):
+                try:
+                    sync_conn.execute(text(f"ALTER TABLE work_logs MODIFY COLUMN `{col_name}` DOUBLE NULL"))
+                except Exception as e:
+                    print(f"⚠️ Column modification notice for work_logs.{col_name}: {e}")
+
     async with engine.begin() as conn:
         await conn.run_sync(check_and_create)
 

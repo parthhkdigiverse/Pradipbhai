@@ -1,9 +1,12 @@
 import { useState, useEffect } from 'react';
-import { Shield, MapPin, Clock, Plus, Trash2, Save, CheckCircle, Loader2 } from 'lucide-react';
+import { Shield, MapPin, Clock, Plus, Trash2, Save, CheckCircle, AlertCircle, Loader2, Lock } from 'lucide-react';
+import { useData } from '../context/DataContext';
 
 const API_BASE_URL = '/api';
 
 export function RestrictionsPage() {
+  const { currentUserRole, hasPermission } = useData();
+  const canEditRestrictions = currentUserRole === 'Admin' || hasPermission(currentUserRole, 'Edit Permissions');
   const [ipWhitelist, setIpWhitelist] = useState<string[]>(['192.168.1.100', '10.0.0.50']);
   const [newIp, setNewIp] = useState('');
   
@@ -35,6 +38,7 @@ export function RestrictionsPage() {
   const [isLoading, setIsLoading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   useEffect(() => {
     const fetchRestrictions = async () => {
@@ -65,8 +69,10 @@ export function RestrictionsPage() {
   }, []);
 
   const handleSaveChanges = async () => {
+    if (!canEditRestrictions) return;
     setIsSaving(true);
     setSaveSuccess(false);
+    setSaveError(null);
     try {
       const token = localStorage.getItem('authToken');
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -90,22 +96,29 @@ export function RestrictionsPage() {
         localStorage.setItem('accessRestrictions', JSON.stringify(data));
         setSaveSuccess(true);
         setTimeout(() => setSaveSuccess(false), 3000);
+      } else {
+        const err = await res.json().catch(() => null);
+        setSaveError(err?.detail || 'Permission denied: cannot save access restrictions.');
       }
     } catch (err) {
       console.error("Failed to save restrictions:", err);
+      setSaveError('Network error while saving access restrictions.');
     } finally {
       setIsSaving(false);
     }
   };
 
   const handleAddIp = () => {
-    if (newIp && !ipWhitelist.includes(newIp)) {
-      setIpWhitelist([...ipWhitelist, newIp]);
+    if (!canEditRestrictions) return;
+    const cleanedIp = newIp.trim();
+    if (cleanedIp && !ipWhitelist.includes(cleanedIp)) {
+      setIpWhitelist([...ipWhitelist, cleanedIp]);
       setNewIp('');
     }
   };
 
   const handleAddPincode = () => {
+    if (!canEditRestrictions) return;
     const cleanedCode = newPincode.trim();
     if (cleanedCode && !allowedPincodes.some(p => p.code === cleanedCode)) {
       setAllowedPincodes([
@@ -122,27 +135,41 @@ export function RestrictionsPage() {
       <div className="flex justify-between items-center z-10 relative">
         <div>
           <h1 className="text-3xl font-bold text-gray-900 drop-shadow-sm">Access Restrictions</h1>
-          <p className="text-xs text-gray-500 mt-1 font-medium">Configure IP allowlisting, working hours, and Indian pincode access rules.</p>
+          <p className="text-xs text-gray-500 mt-1 font-medium">Configure IP allowlisting, shift hours, and Indian pincode rules for Punch In/Out (login remains open for remote leave requests).</p>
         </div>
         <div className="flex items-center gap-3">
+          {saveError && (
+            <span className="text-xs font-bold text-rose-700 bg-rose-50 border border-rose-200/80 px-3 py-1.5 rounded-xl flex items-center gap-1.5 animate-in fade-in">
+              <AlertCircle className="w-3.5 h-3.5 text-rose-600" />
+              {saveError}
+            </span>
+          )}
           {saveSuccess && (
             <span className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200/80 px-3 py-1.5 rounded-xl flex items-center gap-1.5 animate-in fade-in">
               <CheckCircle className="w-3.5 h-3.5 text-emerald-600" />
               Settings Saved!
             </span>
           )}
-          <button 
-            onClick={handleSaveChanges}
-            disabled={isSaving || isLoading}
-            className="bg-primary hover:bg-primary/90 text-white px-6 py-2.5 rounded-xl text-sm font-bold shadow-lg shadow-primary/20 transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
-          >
-            {isSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-            {isSaving ? 'Saving...' : 'Save Changes'}
-          </button>
+          {canEditRestrictions ? (
+            <button 
+              onClick={handleSaveChanges}
+              disabled={isSaving || isLoading}
+              className="bg-primary hover:bg-primary/90 text-white px-6 py-2.5 rounded-xl text-sm font-bold shadow-lg shadow-primary/20 transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
+            >
+              {isSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+              {isSaving ? 'Saving...' : 'Save Changes'}
+            </button>
+          ) : (
+            <span className="text-xs font-bold text-amber-700 bg-amber-50 border border-amber-200 px-3 py-2 rounded-xl flex items-center gap-1.5">
+              <Lock className="w-3.5 h-3.5" />
+              View Only (Edit Permissions required)
+            </span>
+          )}
         </div>
       </div>
 
-      <div className="grid md:grid-cols-2 gap-6 z-10 relative">
+      <fieldset disabled={!canEditRestrictions} className="border-0 p-0 m-0 min-w-0 z-10 relative">
+      <div className={`grid md:grid-cols-2 gap-6 ${!canEditRestrictions ? 'opacity-75' : ''}`}>
         
         {/* IP Allowlisting */}
         <div className="glass-panel p-6 rounded-2xl flex flex-col h-full shadow-sm hover:shadow-md transition-shadow">
@@ -224,7 +251,7 @@ export function RestrictionsPage() {
               />
             </div>
             <div className="p-3 bg-orange-50/50 border border-orange-100 rounded-lg">
-              <p className="text-xs text-orange-800">Non-admin users will only be able to log in between {startTime} and {endTime} server time.</p>
+              <p className="text-xs text-orange-800">Non-admin users will only be able to punch in between {startTime} and {endTime} server time (login remains open so leave requests can still be submitted from home).</p>
             </div>
           </div>
         </div>
@@ -275,31 +302,32 @@ export function RestrictionsPage() {
               </button>
             </div>
             
-            <div className="bg-white/40 rounded-xl border border-white/60 overflow-hidden flex-1 divide-y divide-white/40">
-              {allowedPincodes.map((item) => (
-                <div key={item.code} className="flex justify-between items-center px-4 py-3 hover:bg-white/60 transition-colors">
-                  <div className="flex items-center gap-3">
-                    <span className="font-mono text-xs font-extrabold px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200/80 shadow-2xs">
-                      {item.code}
-                    </span>
-                    <span className="text-sm text-gray-700 font-semibold flex items-center gap-1.5">
-                      <MapPin className="w-3.5 h-3.5 text-gray-400" />
-                      {item.area}
-                    </span>
+              <div className="bg-white/40 rounded-xl border border-white/60 overflow-hidden flex-1 divide-y divide-white/40">
+                {allowedPincodes.map((item) => (
+                  <div key={item.code} className="flex justify-between items-center px-4 py-3 hover:bg-white/60 transition-colors">
+                    <div className="flex items-center gap-3">
+                      <span className="font-mono text-xs font-extrabold px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200/80 shadow-2xs">
+                        {item.code}
+                      </span>
+                      <span className="text-sm text-gray-700 font-semibold flex items-center gap-1.5">
+                        <MapPin className="w-3.5 h-3.5 text-gray-400" />
+                        {item.area}
+                      </span>
+                    </div>
+                    <button onClick={() => setAllowedPincodes(allowedPincodes.filter(p => p.code !== item.code))} className="text-red-400 hover:text-red-600 transition-colors p-1">
+                      <Trash2 className="w-4 h-4" />
+                    </button>
                   </div>
-                  <button onClick={() => setAllowedPincodes(allowedPincodes.filter(p => p.code !== item.code))} className="text-red-400 hover:text-red-600 transition-colors p-1">
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              ))}
-              {allowedPincodes.length === 0 && (
-                <div className="px-4 py-6 text-center text-sm text-gray-500">No PIN codes configured. Access is allowed from all PIN codes across India.</div>
-              )}
-            </div>
+                ))}
+                {allowedPincodes.length === 0 && (
+                  <div className="px-4 py-6 text-center text-sm text-gray-500">No PIN codes configured. Punch-in is allowed from all PIN codes across India.</div>
+                )}
+              </div>
           </div>
         </div>
 
       </div>
+      </fieldset>
     </div>
   );
 }

@@ -283,23 +283,22 @@ export function InactivityTimeoutGuard() {
     return () => clearInterval(interval);
   }, [inactivityTimeoutEnabled, inactivityTimeoutMinutes, isFieldDutyActive, isAdmin, currentUserRole, isPunchedIn, activeJobTracker, showWarning]);
 
-  // Warning countdown timer (uses stable ref so DataContext updates never reset the 1s tick)
+  // Warning countdown timer (pure state decrement; side effect runs separately)
   useEffect(() => {
     if (!showWarning || isAdmin) return;
 
     const timer = setInterval(() => {
-      setSecondsRemaining(prev => {
-        if (prev <= 1) {
-          clearInterval(timer);
-          void handleAutoPunchOutRef.current(false);
-          return 0;
-        }
-        return prev - 1;
-      });
+      setSecondsRemaining(prev => (prev <= 1 ? 0 : prev - 1));
     }, 1000);
 
     return () => clearInterval(timer);
   }, [showWarning, isAdmin]);
+
+  useEffect(() => {
+    if (showWarning && !isAdmin && secondsRemaining === 0) {
+      void handleAutoPunchOutRef.current(false);
+    }
+  }, [showWarning, isAdmin, secondsRemaining]);
 
   const progressPercent = (secondsRemaining / WARNING_COUNTDOWN_SECONDS) * 100;
 

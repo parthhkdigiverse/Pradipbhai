@@ -246,8 +246,14 @@ export function ReportsPage({ setCurrentPage }: { setCurrentPage?: (page: string
 
   const filteredJobs = useMemo(() => {
     return unifiedJobs.filter(job => {
-      const matchSearch = job.title.toLowerCase().includes(jobSearch.toLowerCase());
-      const matchStatus = jobFilterStatus === 'All' || job.status === jobFilterStatus;
+      const matchSearch = (job.title || '').toLowerCase().includes(jobSearch.toLowerCase());
+      const matchStatus =
+        jobFilterStatus === 'All' ||
+        (jobFilterStatus === 'Progress'
+          ? (job.status === 'Progress' || job.status === 'In Progress')
+          : jobFilterStatus === 'Completed'
+            ? (job.status === 'Completed' || job.status === 'Done')
+            : job.status === jobFilterStatus);
       const matchClient = jobFilterClient === 'All' || job.clientId === jobFilterClient;
       const matchStaff = jobFilterStaff === 'All' || job.teamId === jobFilterStaff;
       const matchProduct = jobFilterProduct === 'All' || job.productId === jobFilterProduct;
@@ -908,6 +914,7 @@ export function ReportsPage({ setCurrentPage }: { setCurrentPage?: (page: string
                       options={[
                         { value: 'All', label: 'All' },
                         { value: 'Paid', label: 'Paid' },
+                        { value: 'Partial', label: 'Partial' },
                         { value: 'Unpaid', label: 'Unpaid' }
                       ]}
                     />
@@ -977,8 +984,8 @@ export function ReportsPage({ setCurrentPage }: { setCurrentPage?: (page: string
                           `"${j.paymentStatus || ''}"`
                         ];
                       });
-                      const csvContent = "data:text/csv;charset=utf-8," + [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
-                      const encodedUri = encodeURI(csvContent);
+                      const csvBody = [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
+                      const encodedUri = "data:text/csv;charset=utf-8," + encodeURIComponent(csvBody);
                       const link = document.createElement("a");
                       link.setAttribute("href", encodedUri);
                       link.setAttribute("download", `jobs_report_${jobDateFilterType}_${Date.now()}.csv`);

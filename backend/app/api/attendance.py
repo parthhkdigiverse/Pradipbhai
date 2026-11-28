@@ -1,6 +1,6 @@
 import uuid
 from typing import List
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from app.database import get_db
@@ -8,7 +8,13 @@ from app.models.attendance import Attendance
 from app.schemas.attendance import AttendanceCreate, AttendanceUpdate, AttendanceOut
 
 from app.cache import get_cache, set_cache, invalidate_cache
-from app.api.deps import get_current_user, check_any_permission, is_admin_or_manager
+from app.api.deps import (
+    get_current_user,
+    check_any_permission,
+    is_admin_or_manager,
+    is_admin_user,
+    enforce_access_restrictions,
+)
 from app.models.staff import Staff
 
 router = APIRouter(prefix="/attendance", tags=["Attendance"])
@@ -41,6 +47,7 @@ async def get_attendance_records(
 @router.post("", response_model=AttendanceOut, status_code=status.HTTP_201_CREATED)
 async def create_attendance(
     att_in: AttendanceCreate,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     current_user: Staff = Depends(get_current_user)
 ):
@@ -52,6 +59,18 @@ async def create_attendance(
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permission denied: Punch In/Out required")
         if att_in.staff_id and att_in.staff_id != current_user.id:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot record attendance for another user")
+
+    # Enforce IP/Time/Geo PIN restrictions on employee punch-ins (and manager self punch-ins via Header/Jobs)
+    if not can_manage_all or (att_in.is_punch and not is_admin_user(current_user)):
+        await enforce_access_restrictions(
+            request,
+            current_user,
+            db,
+            pincode=att_in.pincode,
+            check_time=True,
+            check_geo=True,
+            action_label="punch in",
+        )
 
     att_id = att_in.id or f"att-{uuid.uuid4().hex[:8]}"
     att = Attendance(
@@ -81,6 +100,7 @@ async def create_attendance(
 async def update_attendance(
     att_id: str,
     att_in: AttendanceUpdate,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     current_user: Staff = Depends(get_current_user)
 ):
@@ -97,16 +117,36 @@ async def update_attendance(
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot modify another user's attendance")
         if not await check_any_permission(current_user, ("Punch In/Out",), db):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permission denied")
+
+    if not can_manage_all or (att_in.is_punch and not is_admin_user(current_user)):
+        existing_punches = getattr(att, "punches", None) or []
+        new_punches = att_in.punches if att_in.punches is not None else []
+        prev_open = sum(1 for p in existing_punches if isinstance(p, dict) and not p.get("out"))
+        next_open = sum(1 for p in new_punches if isinstance(p, dict) and not p.get("out"))
+        # New shift/punch-in opened if open punch count increased or total punches grew with an open entry
+        is_new_punch_in = (next_open > prev_open) or (len(new_punches) > len(existing_punches) and next_open > 0)
+        await enforce_access_restrictions(
+            request,
+            current_user,
+            db,
+            pincode=att_in.pincode,
+            check_time=is_new_punch_in,
+            check_geo=is_new_punch_in,
+            action_label="punch in" if is_new_punch_in else "update attendance",
+        )
+
+    updates = att_in.model_dump(exclude_unset=True, exclude={"pincode", "is_punch"})
+    if not can_manage_all:
         # Employees cannot waive their own late flag/penalty or overwrite status to Holiday/Leave
         allowed_emp_fields = {"check_in", "check_out", "work_hours", "overtime_hours", "punches", "status"}
-        for field, val in att_in.model_dump(exclude_unset=True).items():
+        for field, val in updates.items():
             if field not in allowed_emp_fields:
                 continue
             if field == "status" and val in ("Holiday", "Leave"):
                 continue
             setattr(att, field, val)
     else:
-        for field, val in att_in.model_dump(exclude_unset=True).items():
+        for field, val in updates.items():
             setattr(att, field, val)
         
     await db.commit()

@@ -52,6 +52,23 @@ async def create_worklog(
     staff_id = log_in.staff_id if can_create_for_others else current_user.id
     staff_name = log_in.staff_name if can_create_for_others else current_user.name
 
+    # Prevent duplicate work log entries caused by double-clicks, StrictMode, or multiple open tabs
+    if staff_id and log_in.date and log_in.start_time is not None and log_in.end_time is not None:
+        dup_res = await db.execute(
+            select(WorkLog).where(
+                WorkLog.staff_id == staff_id,
+                WorkLog.date == log_in.date,
+                WorkLog.job_id == log_in.job_id,
+            )
+        )
+        for existing in dup_res.scalars().all():
+            if existing.start_time is not None and existing.end_time is not None:
+                if (
+                    abs(float(existing.start_time) - float(log_in.start_time)) <= 60_000.0
+                    and abs(float(existing.end_time) - float(log_in.end_time)) <= 15_000.0
+                ):
+                    return existing
+
     log_id = log_in.id or f"wlog-{uuid.uuid4().hex[:8]}"
     wlog = WorkLog(
         id=log_id,

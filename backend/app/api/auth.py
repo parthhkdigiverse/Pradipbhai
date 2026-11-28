@@ -12,6 +12,11 @@ from app.models.staff import Staff
 from app.models.restriction import AccessRestriction
 from app.config import settings
 from app.security import hash_password, verify_password, encrypt_password_for_admin
+from app.api.deps import extract_client_ip, is_within_time_window
+
+# Keep aliases for backwards compatibility with any callers/tests
+_extract_client_ip = extract_client_ip
+_is_within_time_window = is_within_time_window
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
@@ -33,6 +38,28 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
     to_encode.update({"exp": expire})
     encoded_jwt = jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
     return encoded_jwt
+
+
+
+@router.get("/restrictions-policy")
+async def get_public_restrictions_policy(db: AsyncSession = Depends(get_db)):
+    """Expose non-sensitive restriction flags so LoginPage knows whether to prompt for PIN code."""
+    res_result = await db.execute(select(AccessRestriction).where(AccessRestriction.id == "default"))
+    restriction = res_result.scalar_one_or_none()
+    if not restriction:
+        return {
+            "enableGeoRestrictions": False,
+            "enableTimeRestrictions": False,
+        }
+    return {
+        "enableGeoRestrictions": bool(
+            restriction.enable_geo_restrictions
+            and restriction.allowed_pincodes
+            and len(restriction.allowed_pincodes) > 0
+        ),
+        "enableTimeRestrictions": bool(restriction.enable_time_restrictions),
+    }
+
 
 @router.post("/login", response_model=LoginResponse)
 async def login(req: LoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
@@ -98,40 +125,8 @@ async def login(req: LoginRequest, request: Request, db: AsyncSession = Depends(
         staff_member.encrypted_password = encrypt_password_for_admin(req.password)
         await db.commit()
 
-    # Access Restrictions enforcement for non-admin users
-    user_role = (staff_member.role or "Employee").lower()
-    if user_role != "admin":
-        res_result = await db.execute(select(AccessRestriction).where(AccessRestriction.id == "default"))
-        restriction = res_result.scalar_one_or_none()
-        
-        if restriction:
-            # 1. IP Allowlist Check
-            if restriction.ip_whitelist and len(restriction.ip_whitelist) > 0:
-                client_ip = request.client.host if request.client else "127.0.0.1"
-                if client_ip not in restriction.ip_whitelist and client_ip not in ["127.0.0.1", "localhost", "::1"]:
-                    raise HTTPException(
-                        status_code=status.HTTP_403_FORBIDDEN,
-                        detail=f"Access Denied: Your IP address ({client_ip}) is not authorized by system security policy."
-                    )
-            
-            # 2. Time Window Check
-            if restriction.enable_time_restrictions and restriction.start_time and restriction.end_time:
-                now_str = datetime.now().strftime("%H:%M")
-                if not (restriction.start_time <= now_str <= restriction.end_time):
-                    raise HTTPException(
-                        status_code=status.HTTP_403_FORBIDDEN,
-                        detail=f"Access Denied: Login is restricted outside allowed server hours ({restriction.start_time} to {restriction.end_time})."
-                    )
-
-            # 3. Geo Pincode Check
-            if restriction.enable_geo_restrictions and restriction.allowed_pincodes and len(restriction.allowed_pincodes) > 0:
-                allowed_codes = [p["code"] if isinstance(p, dict) else str(p) for p in restriction.allowed_pincodes]
-                if req.pincode and req.pincode.strip() not in allowed_codes:
-                    raise HTTPException(
-                        status_code=status.HTTP_403_FORBIDDEN,
-                        detail=f"Access Denied: Login from PIN code ({req.pincode}) is not authorized."
-                    )
-        
+    # Login remains accessible from anywhere (e.g. applying for leave from home);
+    # IP, time window, and geo PIN code restrictions are enforced on Punch In/Out in attendance.py.
     access_token = create_access_token(
         data={"sub": str(staff_member.id), "role": staff_member.role or "Employee", "email": staff_member.email}
     )

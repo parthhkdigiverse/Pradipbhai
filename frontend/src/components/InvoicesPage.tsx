@@ -4,6 +4,7 @@ import { useData, unifyDesPrintJobs } from '../context/DataContext';
 import { useSettings } from '../context/SettingsContext';
 import { useConfirm } from '../context/ConfirmContext';
 import { formatDate } from '../utils/dateFormatter';
+import { localDateStr } from '../utils/dateUtils';
 import { SearchableSelect } from './SearchableSelect';
 import { InvoicePreviewModal } from './InvoicePreviewModal';
 import { QuickAddClientModal } from './QuickAddClientModal';
@@ -344,20 +345,24 @@ export function InvoicesPage() {
   }, [filteredInvoices]);
 
   const totalOverdue = useMemo(() => {
-    const today = new Date().toISOString().split('T')[0];
-    return (filteredInvoices || []).filter(i => i && i.status !== 'Paid' && i.dueDate < today).reduce((sum, inv) => sum + (inv.total || 0), 0);
+    const today = localDateStr();
+    return (filteredInvoices || [])
+      .filter(i => i && i.status !== 'Paid' && Boolean(i.dueDate && String(i.dueDate).trim()) && String(i.dueDate).trim() < today)
+      .reduce((sum, inv) => sum + (inv.total || 0), 0);
   }, [filteredInvoices]);
 
   // Derived calculations for the modal
   const availableJobs = useMemo(() => {
     if (!selectedClientId) return [];
-    return (jobs || []).filter(j => j && j.clientId === selectedClientId && j.paymentStatus !== 'Paid');
-  }, [selectedClientId, jobs]);
+    return (jobs || []).filter(
+      j => j && j.clientId === selectedClientId && (j.paymentStatus !== 'Paid' || selectedJobIds.includes(j.id))
+    );
+  }, [selectedClientId, jobs, selectedJobIds]);
 
   const modalSubtotal = useMemo(() => {
     const jobsSum = (selectedJobIds || []).reduce((sum, jobId) => {
       const job = (jobs || []).find(j => j && j.id === jobId);
-      return sum + (job ? (job.totalAmount - (job.paidAmount || 0)) : 0);
+      return sum + (job ? (Number(job.totalAmount) || 0) : 0);
     }, 0);
 
     const customSum = (customItems || []).reduce((sum, item) => {
@@ -419,7 +424,7 @@ export function InvoicesPage() {
     );
   };
 
-  const handleSaveInvoice = (e: React.FormEvent) => {
+  const handleSaveInvoice = async (e: React.FormEvent) => {
     e.preventDefault();
     
     if (!selectedClientId) {
@@ -441,7 +446,7 @@ export function InvoicesPage() {
 
     const jobInvoiceItems = selectedJobIds.map(jobId => {
       const job = jobs.find(j => j.id === jobId);
-      const amt = job ? (job.totalAmount - (job.paidAmount || 0)) : 0;
+      const amt = job ? (Number(job.totalAmount) || 0) : 0;
       return {
         id: jobId,
         description: job ? job.title : 'Job Item',
@@ -470,7 +475,7 @@ export function InvoicesPage() {
 
     if (editingInvoiceId) {
       const existingInvoice = invoices.find(i => i.id === editingInvoiceId);
-      updateInvoice(editingInvoiceId, {
+      const saved = await updateInvoice(editingInvoiceId, {
         invoiceNumber: existingInvoice?.invoiceNumber || '',
         clientId: selectedClientId,
         jobIds: selectedJobIds,
@@ -483,6 +488,10 @@ export function InvoicesPage() {
         invoiceType: 'Standard',
         taxRate: '0',
       });
+      if (!saved) {
+        alert('Failed to update invoice on server. Please check your permissions and connection.');
+        return;
+      }
     } else {
       const newInvoiceNumber = getNextInvoiceNumber('INV');
 
@@ -502,21 +511,28 @@ export function InvoicesPage() {
         taxRate: '0'
       };
 
-      addInvoice({
+      const saved = await addInvoice({
         ...newInvoice,
         invoice_number: newInvoice.invoiceNumber,
         client_id: newInvoice.clientId,
         job_ids: newInvoice.jobIds,
         custom_items: newInvoice.items
       });
+      if (!saved) {
+        alert('Failed to create invoice on server. Please check your permissions and connection.');
+        return;
+      }
     }
     
     setIsModalOpen(false);
     setEditingInvoiceId(null);
   };
 
-  const updateInvoiceStatus = (id: string, status: string) => {
-    updateInvoice(id, { status });
+  const updateInvoiceStatus = async (id: string, status: string) => {
+    const saved = await updateInvoice(id, { status });
+    if (!saved) {
+      alert('Failed to update invoice status on server.');
+    }
   };
 
   const handleDelete = async (id: string) => {
@@ -960,7 +976,12 @@ export function InvoicesPage() {
                   </div>
                   <SearchableSelect
                     value={selectedClientId}
-                    onChange={setSelectedClientId}
+                    onChange={(newClientId) => {
+                      if (newClientId !== selectedClientId) {
+                        setSelectedJobIds([]);
+                      }
+                      setSelectedClientId(newClientId);
+                    }}
                     options={clients.map(c => ({ value: c.id, label: c.company || c.name || c.contact || 'Client' }))}
                     placeholder="Select client..."
                     onCreateOption={(query) => {
@@ -1017,8 +1038,10 @@ export function InvoicesPage() {
                               {/* Balance & View Details Button */}
                               <div className="flex items-center gap-2 shrink-0">
                                 <div className="text-right mr-1">
-                                  <p className="text-sm font-bold text-gray-800">₹{(job.totalAmount - (job.paidAmount || 0)).toLocaleString()}</p>
-                                  <p className="text-[10px] text-gray-500 uppercase font-semibold">Balance</p>
+                                  <p className="text-sm font-bold text-gray-800">₹{(Number(job.totalAmount) || 0).toLocaleString()}</p>
+                                  <p className="text-[10px] text-gray-500 uppercase font-semibold">
+                                    {(Number(job.paidAmount) || 0) > 0 ? `Paid ₹${Number(job.paidAmount).toLocaleString()}` : 'Job Total'}
+                                  </p>
                                 </div>
 
                                 {/* View-only job details button */}

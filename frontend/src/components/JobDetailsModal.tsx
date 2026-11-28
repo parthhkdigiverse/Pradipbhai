@@ -95,9 +95,9 @@ export function JobDetailsModal({ job, onClose }: JobDetailsModalProps) {
 
   // Resolve project name
   let projectName = null;
-  if (job.projectId && client?.projects) {
-    const proj = client.projects.find((p: any) => p.id === job.projectId);
-    if (proj) projectName = proj.name;
+  if (job.projectId) {
+    const proj = client?.projects?.find((p: any) => p.id === job.projectId || p.name === job.projectId);
+    projectName = proj ? proj.name : job.projectId;
   }
 
   // Resolve product
@@ -451,7 +451,7 @@ export function JobDetailsModal({ job, onClose }: JobDetailsModalProps) {
           )}
 
           {/* Delay / Revision Notes (if present) */}
-          {job.delayReason && (
+          {job.delayReason && !String(job.delayReason).startsWith('job-') && (
             <div className="p-4 rounded-2xl bg-amber-50/80 border border-amber-200 flex items-start gap-3">
               <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
               <div>

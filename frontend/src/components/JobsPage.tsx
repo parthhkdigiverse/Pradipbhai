@@ -458,7 +458,7 @@ export function JobsPage() {
       }
     }
 
-    if (field === 'dueDate' && val) {
+    if (field === 'dueDate' && val && val !== (job.dueDate || '')) {
       const year = parseInt(val.split('-')[0], 10);
       if (isNaN(year) || year < 2000 || year > 2099) {
         alert('Please select a valid deadline year between 2000 and 2099.');
@@ -961,8 +961,9 @@ export function JobsPage() {
 
   const handleSaveJob = async (e: React.FormEvent) => {
     e.preventDefault();
-    
-    if (formData.dueDate) {
+
+    const originalDueDate = editingJobId ? (jobs.find(j => j.id === editingJobId)?.dueDate || '') : '';
+    if (formData.dueDate && (!editingJobId || formData.dueDate !== originalDueDate)) {
       const year = parseInt(formData.dueDate.split('-')[0], 10);
       if (isNaN(year) || year < 2000 || year > 2099) {
         alert('Please enter a valid deadline year between 2000 and 2099.');
@@ -1038,7 +1039,8 @@ export function JobsPage() {
       const creatorName = formData.createdBy?.trim() || currentUser?.name || localStorage.getItem('userName') || (currentUserRole === 'Admin' ? 'Admin' : 'Staff');
 
       if (newJobType === 'Des+Print') {
-        const designJobId = `job-${Date.now()}-d`;
+        const batchTs = Date.now();
+        const designJobId = `job-${batchTs}-d`;
         // Create Designing Job
         const designJob = {
           ...jobData,
@@ -1051,7 +1053,7 @@ export function JobsPage() {
         // Create Printing Job
         const printJob = {
           ...jobData,
-          id: `job-${Date.now()}-p`,
+          id: `job-${batchTs}-p`,
           createdBy: creatorName,
           createdAt: new Date().toISOString().split('T')[0],
           type: 'Des+Print',
@@ -1110,9 +1112,6 @@ export function JobsPage() {
     const loggedStaffName = currentUser?.name || staff.find(s => s.id === loggedStaffId)?.name || 'Unknown';
 
     if (!isPunchedIn) {
-      setIsPunchedIn(true);
-      setPunchInTime(now);
-
       const existingRecord = attendance.find(a => (a.staffId || a.staff_id) === loggedStaffId && a.date === todayStr);
 
       if (existingRecord) {
@@ -1131,7 +1130,8 @@ export function JobsPage() {
           is_late: existingRecord.isLate || existingRecord.is_late || false,
           late_minutes: existingRecord.lateMinutes || existingRecord.late_minutes || 0,
           penalty_amount: existingRecord.penaltyAmount || existingRecord.penalty_amount || 0,
-          warning_note: existingRecord.warningNote || existingRecord.warning_note || ''
+          warning_note: existingRecord.warningNote || existingRecord.warning_note || '',
+          is_punch: true
         });
       } else {
         // First punch-in of the day: calculate late status
@@ -1158,9 +1158,12 @@ export function JobsPage() {
           is_late: lateCalc.isLate,
           late_minutes: lateCalc.lateMinutes,
           penalty_amount: lateCalc.penaltyAmount,
-          warning_note: lateCalc.warningNote
+          warning_note: lateCalc.warningNote,
+          is_punch: true
         });
       }
+      setIsPunchedIn(true);
+      setPunchInTime(now);
     } else if (startingJobId) {
       // Already punched in: sync active punch with current jobId so reload preserves it
       const existingRecord = attendance.find(a => (a.staffId || a.staff_id) === loggedStaffId && a.date === todayStr);
@@ -1196,7 +1199,21 @@ export function JobsPage() {
     const now = Date.now();
     const loggedStaffId = currentUser?.id || staff[0]?.id || '1';
 
-    // 1. If switching directly from an existing running job or field duty, log the previous session
+    // 1. Ensure employee is clocked in (respecting IP / Hours / Geo PIN restrictions) BEFORE starting job tracker
+    try {
+      await ensurePunchedIn(jobId, now);
+    } catch (err: any) {
+      const msg = err?.message || 'Unable to punch in due to access restrictions.';
+      if (typeof msg === 'string' && msg.toLowerCase().includes('pin code')) {
+        alert(`${msg}\n\nPlease use the Punch In button in the top header to enter your Location PIN code first.`);
+        openPunchInModal?.();
+      } else {
+        alert(msg);
+      }
+      return;
+    }
+
+    // 2. If switching directly from an existing running job or field duty, log the previous session
     if (activeJobTracker && activeJobTracker.jobId !== jobId) {
       const elapsed = Math.floor((now - activeJobTracker.startTime) / 1000);
       const prev = jobs.find((j: any) => j.id === activeJobTracker.jobId);
@@ -1220,12 +1237,9 @@ export function JobsPage() {
       }
     }
 
-    // 2. Set new active tracker immediately to prevent activeJobTracker from becoming null and opening the modal
+    // 3. Set new active tracker
     setActiveJobTracker({ jobId, startTime: now });
     setIsPunchInModalOpen(false);
-
-    // 3. Ensure employee is clocked in with active punch recording this jobId
-    await ensurePunchedIn(jobId, now);
 
     // 4. Update clicked job to Progress in DB
     await updateJob(jobId, { status: 'Progress', startedAt: new Date(now).toISOString() });

@@ -24,10 +24,9 @@ export function InvoicePreviewModal({
     setJustSaved(false);
   }, [invoice]);
 
-  if (!currentInvoice) return null;
-
-  // Determine if this invoice is permanently saved in the system
+  // Determine if this invoice is permanently saved in the system (always called unconditionally)
   const isPermanentlySaved = useMemo(() => {
+    if (!currentInvoice) return false;
     if (justSaved) return true;
     if (!currentInvoice.id) return false;
     if (String(currentInvoice.id).startsWith('preview-')) return false;
@@ -38,6 +37,37 @@ export function InvoicePreviewModal({
     );
   }, [currentInvoice, invoices, justSaved]);
 
+  const { totalAmountValue, linkedPaidAmount, balanceDueValue } = useMemo(() => {
+    if (!currentInvoice) return { totalAmountValue: 0, linkedPaidAmount: 0, balanceDueValue: 0 };
+    const totalVal = Number(currentInvoice.total ?? currentInvoice.subtotal ?? 0) || 0;
+    if (String(currentInvoice.status || '').toLowerCase() === 'paid') {
+      return { totalAmountValue: totalVal, linkedPaidAmount: totalVal, balanceDueValue: 0 };
+    }
+    const paidSum = (currentInvoice.jobIds || []).reduce((sum: number, jobId: string) => {
+      const j = (jobs || []).find((job: any) => job && job.id === jobId);
+      return sum + (j ? (Number(j.paidAmount) || 0) : 0);
+    }, 0);
+    const bal = Math.max(0, totalVal - paidSum);
+    return { totalAmountValue: totalVal, linkedPaidAmount: paidSum, balanceDueValue: bal };
+  }, [currentInvoice, jobs]);
+
+  if (!currentInvoice) return null;
+
+  const getNextSequentialInvoiceNumber = () => {
+    const regex = /^INV-(\d+)/i;
+    let maxNum = 0;
+    for (const inv of (invoices || [])) {
+      if (inv?.invoiceNumber) {
+        const match = String(inv.invoiceNumber).match(regex);
+        if (match) {
+          const num = parseInt(match[1], 10);
+          if (num > maxNum) maxNum = num;
+        }
+      }
+    }
+    return `INV-${(maxNum + 1).toString().padStart(3, '0')}`;
+  };
+
   const handleSaveToInvoices = async () => {
     if (isSaving) return;
     setIsSaving(true);
@@ -46,7 +76,7 @@ export function InvoicePreviewModal({
         ? currentInvoice.items
         : (currentInvoice.jobIds || []).map((jobId: string) => {
             const j = jobs.find(job => job.id === jobId);
-            const amt = j ? (j.totalAmount - (j.paidAmount || 0)) : 0;
+            const amt = j ? (Number(j.totalAmount) || 0) : 0;
             return {
               id: jobId,
               description: j ? j.title : 'Job Item',
@@ -58,31 +88,42 @@ export function InvoicePreviewModal({
             };
           });
 
+      const computedSubtotal = itemsToSave.reduce(
+        (sum: number, item: any) => sum + (Number(item.amount ?? ((item.rate || 0) * (item.quantity || 1))) || 0),
+        0
+      );
+      const rawInvNum = String(currentInvoice.invoiceNumber || '').trim();
+      const formalInvoiceNumber = (!rawInvNum || rawInvNum.startsWith('DRAFT-') || rawInvNum === 'INV-PREVIEW')
+        ? getNextSequentialInvoiceNumber()
+        : rawInvNum;
+
       const payload = {
-        invoiceNumber: currentInvoice.invoiceNumber,
+        invoiceNumber: formalInvoiceNumber,
         clientId: currentInvoice.clientId,
         jobIds: currentInvoice.jobIds || [],
         items: itemsToSave,
         issueDate: currentInvoice.issueDate || new Date().toISOString().split('T')[0],
         dueDate: currentInvoice.dueDate || '',
-        subtotal: currentInvoice.subtotal || currentInvoice.total || 0,
+        subtotal: currentInvoice.subtotal ?? currentInvoice.total ?? computedSubtotal,
         taxRate: '0',
         tax: 0,
-        total: currentInvoice.subtotal || currentInvoice.total || 0,
-        status: currentInvoice.status || 'Sent',
+        total: currentInvoice.total ?? currentInvoice.subtotal ?? computedSubtotal,
+        status: currentInvoice.status && currentInvoice.status !== 'Not Made' ? currentInvoice.status : 'Sent',
         invoiceType: 'Standard'
       };
 
       const saved = await addInvoice(payload);
-      const normalizedSaved = saved || { ...payload, id: `inv-${Date.now()}` };
-      setCurrentInvoice(normalizedSaved);
+      if (!saved) {
+        throw new Error('Server rejected or failed to persist invoice.');
+      }
+      setCurrentInvoice(saved);
       setJustSaved(true);
       if (onInvoiceSaved) {
-        onInvoiceSaved(normalizedSaved);
+        onInvoiceSaved(saved);
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error("Failed to save invoice:", err);
-      alert("Failed to save invoice. Please try again.");
+      alert(err?.message || "Failed to save invoice. Please try again.");
     } finally {
       setIsSaving(false);
     }
@@ -234,12 +275,13 @@ export function InvoicePreviewModal({
                 <tbody className="align-top">
                   {(currentInvoice.items || (currentInvoice.jobIds || []).map((jobId: string) => {
                     const job = jobs.find(j => j.id === jobId);
+                    const amt = job ? (Number(job.totalAmount) || 0) : 0;
                     return {
                       id: jobId,
                       description: job ? job.title : 'Unknown Job',
                       quantity: 1,
-                      rate: job ? (job.totalAmount - (job.paidAmount || 0)) : 0,
-                      amount: job ? (job.totalAmount - (job.paidAmount || 0)) : 0
+                      rate: amt,
+                      amount: amt
                     };
                   })).map((item: any, idx: number) => {
                     return (
@@ -283,11 +325,17 @@ export function InvoicePreviewModal({
                 </div>
                 <div className="p-2 flex justify-between border-b border-black font-bold bg-gray-50/50">
                   <span>Total Amount</span>
-                  <span>₹{(currentInvoice.total || currentInvoice.subtotal || 0).toLocaleString(undefined, {minimumFractionDigits: 2})}</span>
+                  <span>₹{totalAmountValue.toLocaleString(undefined, {minimumFractionDigits: 2})}</span>
                 </div>
+                {linkedPaidAmount > 0 && String(currentInvoice.status || '').toLowerCase() !== 'paid' && (
+                  <div className="p-2 flex justify-between border-b border-black text-emerald-700">
+                    <span>Advance Paid</span>
+                    <span>- ₹{linkedPaidAmount.toLocaleString(undefined, {minimumFractionDigits: 2})}</span>
+                  </div>
+                )}
                 <div className="p-2 flex justify-between font-bold border-b border-black">
                   <span>Balance Due</span>
-                  <span>₹{(currentInvoice.total || currentInvoice.subtotal || 0).toLocaleString(undefined, {minimumFractionDigits: 2})}</span>
+                  <span>₹{balanceDueValue.toLocaleString(undefined, {minimumFractionDigits: 2})}</span>
                 </div>
               </div>
             </div>

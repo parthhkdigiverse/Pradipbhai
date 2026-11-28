@@ -92,7 +92,7 @@ export function AdminDashboard({ setCurrentPage }: { setCurrentPage: (page: stri
     
     // No update today: Jobs in Progress that don't have a worklog for today
     const noUpdateToday = jobs.filter(j => 
-      j.status === 'Progress' && !workLogs.some(w => w.jobId === j.id && w.date === todayStr)
+      (j.status === 'Progress' || j.status === 'In Progress') && !workLogs.some(w => w.jobId === j.id && w.date === todayStr)
     ).length;
 
     const overdue = jobs.filter(j => {
@@ -162,9 +162,11 @@ export function AdminDashboard({ setCurrentPage }: { setCurrentPage: (page: stri
       // Due Dates
       if (j.dueDate) {
         const due = new Date(j.dueDate);
-        due.setHours(0, 0, 0, 0);
-        if (due.getTime() === today.getTime()) summary.dueToday++;
-        if (due >= today && due <= nextWeek) summary.dueThisWeek++;
+        if (!isNaN(due.getTime())) {
+          due.setHours(0, 0, 0, 0);
+          if (due.getTime() === today.getTime()) summary.dueToday++;
+          if (due >= today && due <= nextWeek) summary.dueThisWeek++;
+        }
       }
 
       // Payments
@@ -223,7 +225,12 @@ export function AdminDashboard({ setCurrentPage }: { setCurrentPage: (page: stri
   }, [invoices]);
 
   const recentJobs = useMemo(() => {
-    return [...jobs].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()).slice(0, 5);
+    const getTime = (raw?: string) => {
+      if (!raw) return 0;
+      const t = new Date(raw).getTime();
+      return isNaN(t) ? 0 : t;
+    };
+    return [...jobs].sort((a, b) => getTime(b.createdAt) - getTime(a.createdAt)).slice(0, 5);
   }, [jobs]);
 
   const pendingInvoices = useMemo(() => {
@@ -231,6 +238,11 @@ export function AdminDashboard({ setCurrentPage }: { setCurrentPage: (page: stri
   }, [invoices]);
 
   const getClientName = (id: string) => clients.find(c => c.id === id)?.company || 'Unknown Client';
+  const formatSafeDate = (raw?: string, fallback = '—') => {
+    if (!raw) return fallback;
+    const d = new Date(raw);
+    return isNaN(d.getTime()) ? fallback : d.toLocaleDateString();
+  };
 
   // -------------------------------------------------------------
   // RENDER
@@ -447,7 +459,7 @@ export function AdminDashboard({ setCurrentPage }: { setCurrentPage: (page: stri
                         <Clock className="w-3 h-3" /> Pending
                       </span>
                     )}
-                    <span className="text-[10px] text-gray-400 mt-1">{new Date(job.createdAt).toLocaleDateString()}</span>
+                    <span className="text-[10px] text-gray-400 mt-1">{formatSafeDate(job.createdAt)}</span>
                   </div>
                 </div>
               ))
@@ -479,7 +491,7 @@ export function AdminDashboard({ setCurrentPage }: { setCurrentPage: (page: stri
                     <div className="flex flex-col items-end">
                       <span className="font-bold text-gray-800">{formatCurrency(inv.total)}</span>
                       <span className="text-[10px] font-bold text-rose-500 uppercase tracking-wider mt-1 bg-rose-50 px-2 py-0.5 rounded border border-rose-100">
-                        Due: {new Date(inv.dueDate).toLocaleDateString()}
+                        Due: {formatSafeDate(inv.dueDate, 'No due date')}
                       </span>
                     </div>
                   </div>

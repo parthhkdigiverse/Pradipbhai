@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { useSettings } from '../context/SettingsContext';
 import { useData } from '../context/DataContext';
+import { useConfirm } from '../context/ConfirmContext';
 import { formatDate } from '../utils/dateFormatter';
 import { SearchableSelect } from './SearchableSelect';
 import { Pagination } from './Pagination';
@@ -14,7 +15,8 @@ const DEFAULT_CATEGORIES = ['Hot Lead', 'Warm Lead', 'Cold Lead'];
 
 export function LeadsPage() {
   const { dateFormat } = useSettings();
-  const { leads, addLead, updateLead, deleteLead, convertLeadToClient, currentUserRole, hasPermission } = useData();
+  const { confirm } = useConfirm();
+  const { leads, addLead, updateLead, deleteLead, convertLeadToClient, currentUser, currentUserRole, hasPermission } = useData();
   const canCreateEditLeads = hasPermission(currentUserRole, 'Create/Edit Leads');
   const canDeleteLeads = hasPermission(currentUserRole, 'Delete Leads');
   const [searchTerm, setSearchTerm] = useState('');
@@ -99,7 +101,15 @@ export function LeadsPage() {
 
   const handleStartInlineEdit = (lead: any) => {
     setEditingRowId(lead.id);
-    setEditRowData({ ...lead });
+    setEditRowData({
+      ...lead,
+      company: lead.company || '',
+      contact: lead.contact || '',
+      email: lead.email || '',
+      phone: lead.phone || '',
+      source: lead.source || '',
+      status: lead.status === 'New' ? 'Lead' : (lead.status || 'Lead'),
+    });
     setOpenMenuId(null);
   };
 
@@ -115,17 +125,22 @@ export function LeadsPage() {
       const updatedLead: any = { ...editRowData };
       if (editRowData.followUpDate || editRowData.followUpNote) {
         updatedLead.followUps = [
-          { date: editRowData.followUpDate || todayStr, note: editRowData.followUpNote },
+          { date: editRowData.followUpDate || todayStr, note: editRowData.followUpNote || '' },
           ...(originalLead?.followUps || [])
         ];
         delete updatedLead.followUpDate;
         delete updatedLead.followUpNote;
       }
 
-      await updateLead(editingRowId, updatedLead);
+      try {
+        await updateLead(editingRowId, updatedLead);
+      } catch (err: any) {
+        alert(err?.message || 'Failed to update lead.');
+        return;
+      }
 
-      // Call convertLeadToClient if the status changed to 'Client Won'
-      if (originalLead && originalLead.status !== editRowData.status && editRowData.status === 'Client Won') {
+      // Call convertLeadToClient only when transitioning into 'Client Won'
+      if (originalLead && originalLead.status !== 'Client Won' && editRowData.status === 'Client Won') {
         convertLeadToClient({ ...originalLead, ...editRowData });
       }
     }
@@ -173,9 +188,14 @@ export function LeadsPage() {
   };
 
   const toggleHotLead = async (id: string) => {
+    if (!canCreateEditLeads) return;
     const lead = leads.find(l => l.id === id);
     if (lead) {
-      await updateLead(id, { isHot: !lead.isHot });
+      try {
+        await updateLead(id, { isHot: !lead.isHot });
+      } catch (err: any) {
+        alert(err?.message || 'Failed to update hot lead status.');
+      }
     }
   };
 
@@ -184,15 +204,15 @@ export function LeadsPage() {
       const lead = leads.find(l => l.id === leadId);
       if (lead) {
         setFormData({
-          company: lead.company,
-          contact: lead.contact,
-          email: lead.email,
-          phone: lead.phone,
-          source: lead.source,
-          category: lead.category,
-          status: lead.status,
-          expectedIncome: lead.expectedIncome,
-          isHot: lead.isHot,
+          company: lead.company || '',
+          contact: lead.contact || '',
+          email: lead.email || '',
+          phone: lead.phone || '',
+          source: lead.source || '',
+          category: lead.category || 'Warm Lead',
+          status: lead.status === 'New' ? 'Lead' : (lead.status || 'Lead'),
+          expectedIncome: lead.expectedIncome !== undefined && lead.expectedIncome !== null ? String(lead.expectedIncome) : '',
+          isHot: Boolean(lead.isHot),
           followUpDate: '',
           followUpNote: ''
         });
@@ -220,50 +240,69 @@ export function LeadsPage() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isModalOpen]);
 
-  const handleSaveLead = (e: React.FormEvent) => {
+  const handleSaveLead = async (e: React.FormEvent) => {
     e.preventDefault();
     if (formData.followUpDate && formData.followUpDate > todayStr) {
       alert('Upcoming dates are not allowed for follow-ups. Please select today or a past date.');
       return;
     }
-    if (editingLeadId) {
-      const originalLead = leads.find(l => l.id === editingLeadId);
-      const updatedData: any = { ...formData };
-      if (formData.followUpDate || formData.followUpNote) {
-        updatedData.followUps = [
-          { date: formData.followUpDate || todayStr, note: formData.followUpNote },
-          ...(originalLead?.followUps || [])
-        ];
+    try {
+      if (editingLeadId) {
+        const originalLead = leads.find(l => l.id === editingLeadId);
+        const updatedData: any = { ...formData };
+        if (formData.followUpDate || formData.followUpNote) {
+          updatedData.followUps = [
+            { date: formData.followUpDate || todayStr, note: formData.followUpNote || '' },
+            ...(originalLead?.followUps || [])
+          ];
+        }
         delete updatedData.followUpDate;
         delete updatedData.followUpNote;
+
+        await updateLead(editingLeadId, updatedData);
+
+        if (originalLead && originalLead.status !== 'Client Won' && formData.status === 'Client Won') {
+          convertLeadToClient({ ...originalLead, ...formData });
+        }
+      } else {
+        const newLead: any = {
+          ...formData,
+          id: `lead-${Date.now()}`,
+          priority: formData.isHot ? 'High' : 'Medium',
+          createdByUserName: currentUser?.name || 'Admin',
+          date: todayStr,
+          followUps: formData.followUpDate || formData.followUpNote ? [{ date: formData.followUpDate || todayStr, note: formData.followUpNote || '' }] : []
+        };
+        delete newLead.followUpDate;
+        delete newLead.followUpNote;
+        await addLead(newLead);
+
+        if (formData.status === 'Client Won') {
+          convertLeadToClient(newLead);
+        }
       }
-      
-      updateLead(editingLeadId, updatedData);
-      
-      if (originalLead && originalLead.status !== formData.status && formData.status === 'Client Won') {
-        convertLeadToClient({ ...originalLead, ...formData });
-      }
-    } else {
-      const newLead = {
-        ...formData,
-        id: `lead-${Date.now()}`,
-        priority: formData.isHot ? 'High' : 'Medium',
-        createdByUserName: 'Admin',
-        date: todayStr,
-        followUps: formData.followUpDate || formData.followUpNote ? [{ date: formData.followUpDate || todayStr, note: formData.followUpNote }] : []
-      };
-      // @ts-ignore (ignoring temporary form fields)
-      delete newLead.followUpDate;
-      // @ts-ignore
-      delete newLead.followUpNote;
-      addLead(newLead);
+      handleCloseModal();
+    } catch (err: any) {
+      alert(err?.message || 'Failed to save lead.');
     }
-    handleCloseModal();
   };
 
-  const handleDeleteLead = (id: string) => {
-    deleteLead(id);
-    setOpenMenuId(null);
+  const handleDeleteLead = async (id: string) => {
+    const lead = leads.find(l => l.id === id);
+    const label = lead?.company || lead?.contact || 'this lead';
+    const ok = await confirm({
+      title: 'Delete Lead',
+      message: `Are you sure you want to delete "${label}"? This action cannot be undone.`,
+      variant: 'danger',
+      confirmText: 'Delete Lead'
+    });
+    if (!ok) return;
+    try {
+      await deleteLead(id);
+      setOpenMenuId(null);
+    } catch (err: any) {
+      alert(err?.message || 'Failed to delete lead.');
+    }
   };
 
   // Filtering Logic
@@ -274,18 +313,18 @@ export function LeadsPage() {
       // 1. Hot filter
       if (filterHot && !lead.isHot) return false;
 
-      // 2. Search Filter
+      // 2. Search Filter (null-safe)
       const searchLower = searchTerm.toLowerCase();
       const matchesSearch = 
-        lead.company.toLowerCase().includes(searchLower) ||
-        lead.contact.toLowerCase().includes(searchLower) ||
-        lead.email.toLowerCase().includes(searchLower) ||
-        lead.phone.toLowerCase().includes(searchLower) ||
+        (lead.company || '').toLowerCase().includes(searchLower) ||
+        (lead.contact || '').toLowerCase().includes(searchLower) ||
+        (lead.email || '').toLowerCase().includes(searchLower) ||
+        (lead.phone || '').toLowerCase().includes(searchLower) ||
         (lead.source && lead.source.toLowerCase().includes(searchLower)) ||
         (lead.category && lead.category.toLowerCase().includes(searchLower)) ||
         (lead.status && lead.status.toLowerCase().includes(searchLower)) ||
         (lead.priority && lead.priority.toLowerCase().includes(searchLower)) ||
-        (lead.expectedIncome && lead.expectedIncome.toString().includes(searchLower));
+        (lead.expectedIncome !== undefined && lead.expectedIncome !== null && lead.expectedIncome.toString().includes(searchLower));
 
       if (!matchesSearch) return false;
 
@@ -350,7 +389,7 @@ export function LeadsPage() {
   }, [leads]);
 
   const getStatusBadge = (lead: any) => {
-    const status = lead.status;
+    const status = lead.status === 'New' ? 'Lead' : (lead.status || 'Lead');
     let colorClass = "";
     switch (status) {
       case "Client Won": colorClass = "bg-emerald-100 text-emerald-700 border-emerald-200"; break;
@@ -364,17 +403,22 @@ export function LeadsPage() {
     return (
       <select 
         value={status} 
+        disabled={!canCreateEditLeads}
         onChange={async (e) => {
           const newStatus = e.target.value;
-          if (newStatus === 'Client Won') {
-             convertLeadToClient({ ...lead, status: newStatus });
+          try {
+            await updateLead(lead.id, { status: newStatus });
+            if (status !== 'Client Won' && newStatus === 'Client Won') {
+              convertLeadToClient({ ...lead, status: newStatus });
+            }
+          } catch (err: any) {
+            alert(err?.message || 'Failed to update status.');
           }
-          await updateLead(lead.id, { status: newStatus });
         }}
-        className={`${colorClass} px-2 py-1 rounded text-xs font-semibold border focus:outline-none cursor-pointer appearance-none pr-5 relative`}
+        className={`${colorClass} px-2 py-1 rounded text-xs font-semibold border focus:outline-none appearance-none pr-5 relative ${canCreateEditLeads ? 'cursor-pointer' : 'cursor-not-allowed opacity-75'}`}
         style={{ backgroundImage: 'url("data:image/svg+xml;charset=US-ASCII,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22292.4%22%20height%3D%22292.4%22%3E%3Cpath%20fill%3D%22%23000000%22%20d%3D%22M287%2069.4a17.6%2017.6%200%200%200-13-5.4H18.4c-5%200-9.3%201.8-12.9%205.4A17.6%2017.6%200%200%200%200%2082.2c0%205%201.8%209.3%205.4%2012.9l128%20127.9c3.6%203.6%207.8%205.4%2012.8%205.4s9.2-1.8%2012.8-5.4L287%2095c3.5-3.5%205.4-7.8%205.4-12.8%200-5-1.9-9.2-5.5-12.8z%22%2F%3E%3C%2Fsvg%3E")', backgroundRepeat: 'no-repeat', backgroundPosition: 'right .3rem top 50%', backgroundSize: '.65rem auto' }}
       >
-        <option value="New">New</option>
+        <option value="Lead">Lead</option>
         <option value="Contacted">Contacted</option>
         <option value="Proposal Sent">Proposal Sent</option>
         <option value="On Hold">On Hold</option>
@@ -710,7 +754,8 @@ export function LeadsPage() {
                                         <span className="font-bold text-gray-800 text-sm">{lead.company}</span>
                                         <button 
                                           onClick={() => toggleHotLead(lead.id)}
-                                          className={`p-1 rounded-full transition-colors ${lead.isHot ? 'bg-orange-50 text-orange-500 hover:bg-orange-100' : 'text-gray-300 hover:text-orange-400 hover:bg-gray-100'}`}
+                                          disabled={!canCreateEditLeads}
+                                          className={`p-1 rounded-full transition-colors ${lead.isHot ? 'bg-orange-50 text-orange-500 hover:bg-orange-100' : 'text-gray-300 hover:text-orange-400 hover:bg-gray-100'} disabled:opacity-60 disabled:cursor-not-allowed`}
                                           title={lead.isHot ? "Remove Hot Lead" : "Mark as Hot Lead"}
                                         >
                                           <Flame className={`w-3.5 h-3.5 ${lead.isHot ? 'fill-orange-500' : ''}`} />

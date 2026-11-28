@@ -19,6 +19,8 @@ class AttendanceBase(BaseModel):
 
 class AttendanceCreate(AttendanceBase):
     id: Optional[str] = None
+    pincode: Optional[str] = None
+    is_punch: Optional[bool] = None
 
 class AttendanceUpdate(BaseModel):
     check_in: Optional[str] = None
@@ -31,6 +33,8 @@ class AttendanceUpdate(BaseModel):
     late_minutes: Optional[int] = None
     penalty_amount: Optional[float] = None
     warning_note: Optional[str] = None
+    pincode: Optional[str] = None
+    is_punch: Optional[bool] = None
 
 class AttendanceOut(AttendanceBase):
     id: str

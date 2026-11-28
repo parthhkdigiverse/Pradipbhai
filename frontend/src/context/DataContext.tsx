@@ -687,8 +687,71 @@ export function DataProvider({ children }: { children: ReactNode }) {
     return [...(existing || []), ...additions].sort((a, b) => a.date.localeCompare(b.date));
   };
 
-  const [leads, setLeads] = useState<any[]>(() => loadCachedData('cache_leads', []));
+  const normalizeLead = (l: any) => {
+    if (!l) return l;
+    const rawFollowUps = l.followUps !== undefined ? l.followUps : l.follow_ups;
+    const followUps = Array.isArray(rawFollowUps) ? rawFollowUps : [];
+    const isHotVal = Boolean(l.isHot !== undefined ? l.isHot : l.is_hot);
+    const expIncomeVal = Number(
+      l.expectedIncome !== undefined ? l.expectedIncome : (l.expected_income ?? 0)
+    ) || 0;
+    const createdByVal = l.createdByUserName || l.created_by_user_name || 'Admin';
+    const normStatus = l.status === 'New' ? 'Lead' : (l.status || 'Lead');
+    return {
+      ...l,
+      id: l.id,
+      company: l.company || '',
+      contact: l.contact || '',
+      email: l.email || '',
+      phone: l.phone || '',
+      source: l.source || 'Website',
+      category: l.category || 'Hot Lead',
+      status: normStatus,
+      priority: l.priority || (isHotVal ? 'High' : 'Medium'),
+      isHot: isHotVal,
+      is_hot: isHotVal,
+      expectedIncome: expIncomeVal,
+      expected_income: expIncomeVal,
+      createdByUserName: createdByVal,
+      created_by_user_name: createdByVal,
+      date: l.date || '',
+      followUps,
+      follow_ups: followUps,
+    };
+  };
+
+  const toLeadApiPayload = (input: any) => {
+    const payload: any = { ...input };
+    if (input.isHot !== undefined && payload.is_hot === undefined) {
+      payload.is_hot = Boolean(input.isHot);
+    }
+    if (input.expectedIncome !== undefined && payload.expected_income === undefined) {
+      payload.expected_income = parseFloat(String(input.expectedIncome)) || 0;
+    }
+    if (input.followUps !== undefined && payload.follow_ups === undefined) {
+      payload.follow_ups = Array.isArray(input.followUps) ? input.followUps : [];
+    }
+    if (input.createdByUserName !== undefined && payload.created_by_user_name === undefined) {
+      payload.created_by_user_name = input.createdByUserName;
+    }
+    delete payload.isHot;
+    delete payload.expectedIncome;
+    delete payload.followUps;
+    delete payload.createdByUserName;
+    delete payload.followUpDate;
+    delete payload.followUpNote;
+    return payload;
+  };
+
+  const [leads, setLeads] = useState<any[]>(() => {
+    const cached = loadCachedData('cache_leads', []);
+    return Array.isArray(cached) ? cached.map(normalizeLead) : [];
+  });
   const [clients, setClients] = useState<any[]>(() => loadCachedData('cache_clients', []));
+  const clientsRef = useRef(clients);
+  useEffect(() => {
+    clientsRef.current = clients;
+  }, [clients]);
   const [products, setProducts] = useState<any[]>(() => {
     const cached = loadCachedData('cache_products', []);
     return Array.isArray(cached) ? cached.map((p: any) => ({
@@ -806,7 +869,9 @@ export function DataProvider({ children }: { children: ReactNode }) {
       const errBody = await res.json().catch(() => ({}));
       const msg = errBody?.detail || `HTTP ${res.status}`;
       console.error(`[apiFetch] ${options.method || 'GET'} ${url} → ${res.status}:`, msg);
-      throw new Error(msg);
+      const err = new Error(msg) as Error & { status?: number };
+      err.status = res.status;
+      throw err;
     }
     // 204 No Content (DELETE) — no body to parse
     if (res.status === 204) return null;
@@ -1088,8 +1153,9 @@ export function DataProvider({ children }: { children: ReactNode }) {
         saveCache('cache_daily_progress', normProgress);
       }
       if (leadsRes.status === 'fulfilled' && Array.isArray(leadsRes.value)) {
-        setLeads(leadsRes.value);
-        saveCache('cache_leads', leadsRes.value);
+        const normLeads = leadsRes.value.map(normalizeLead);
+        setLeads(normLeads);
+        saveCache('cache_leads', normLeads);
       }
       if (staffRes.status === 'fulfilled' && Array.isArray(staffRes.value)) {
         setStaff(staffRes.value);
@@ -1945,29 +2011,52 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
   // Leads API
   const addLead = async (leadData: any) => {
+    const payload = toLeadApiPayload(leadData);
     try {
-      const data = await apiFetch(`${API_BASE_URL}/leads`, { method: 'POST', body: JSON.stringify(leadData) });
-      setLeads(prev => [data, ...prev]);
-      return data;
-    } catch {
-      setLeads(prev => [leadData, ...prev]);
-      return leadData;
+      const data = await apiFetch(`${API_BASE_URL}/leads`, { method: 'POST', body: JSON.stringify(payload) });
+      const norm = normalizeLead(data);
+      setLeads(prev => {
+        const next = [norm, ...prev.filter(l => l.id !== norm.id)];
+        saveCache('cache_leads', next);
+        return next;
+      });
+      return norm;
+    } catch (err: any) {
+      if (err?.status >= 400) throw err;
+      const norm = normalizeLead(leadData);
+      setLeads(prev => [norm, ...prev]);
+      return norm;
     }
   };
 
   const updateLead = async (id: string, updateData: any) => {
+    const payload = toLeadApiPayload(updateData);
     try {
-      const data = await apiFetch(`${API_BASE_URL}/leads/${id}`, { method: 'PUT', body: JSON.stringify(updateData) });
-      setLeads(prev => prev.map(l => l.id === id ? data : l));
-      return data;
-    } catch {
-      setLeads(prev => prev.map(l => l.id === id ? { ...l, ...updateData } : l));
+      const data = await apiFetch(`${API_BASE_URL}/leads/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
+      const norm = normalizeLead(data);
+      setLeads(prev => {
+        const next = prev.map(l => l.id === id ? norm : l);
+        saveCache('cache_leads', next);
+        return next;
+      });
+      return norm;
+    } catch (err: any) {
+      if (err?.status >= 400) throw err;
+      setLeads(prev => prev.map(l => l.id === id ? normalizeLead({ ...l, ...updateData }) : l));
     }
   };
 
   const deleteLead = async (id: string) => {
-    try { await apiFetch(`${API_BASE_URL}/leads/${id}`, { method: 'DELETE' }); } catch {}
-    setLeads(prev => prev.filter(l => l.id !== id));
+    try {
+      await apiFetch(`${API_BASE_URL}/leads/${id}`, { method: 'DELETE' });
+    } catch (err: any) {
+      if (err?.status >= 400) throw err;
+    }
+    setLeads(prev => {
+      const next = prev.filter(l => l.id !== id);
+      saveCache('cache_leads', next);
+      return next;
+    });
   };
 
   // Products API
@@ -2045,7 +2134,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
       };
       setAttendance(prev => [mapped, ...prev]);
       return mapped;
-    } catch {
+    } catch (err: any) {
+      if (err?.status >= 400) throw err;
       setAttendance(prev => [attData, ...prev]);
       return attData;
     }
@@ -2074,7 +2164,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
       };
       setAttendance(prev => prev.map(a => a.id === id ? mapped : a));
       return mapped;
-    } catch {
+    } catch (err: any) {
+      if (err?.status >= 400) throw err;
       setAttendance(prev => prev.map(a => a.id === id ? { ...a, ...updateData } : a));
     }
   };
@@ -2275,7 +2366,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       };
       const data = await apiFetch(`${API_BASE_URL}/worklogs`, { method: 'POST', body: JSON.stringify(payload) });
       const norm = normalizeWorkLog(data);
-      setWorkLogs(prev => [norm, ...prev]);
+      setWorkLogs(prev => prev.some(w => w.id === norm.id) ? prev : [norm, ...prev]);
       return norm;
     } catch (err) {
       console.warn("Failed to persist worklog via API:", err);
@@ -2351,13 +2442,22 @@ export function DataProvider({ children }: { children: ReactNode }) {
   };
 
   const convertLeadToClient = (lead: any) => {
-    if (!autoConvertLeads) return;
+    if (!autoConvertLeads || !lead) return;
+    const normEmail = String(lead.email || '').trim().toLowerCase();
+    const normCompany = String(lead.company || '').trim().toLowerCase();
+    const alreadyExists = clientsRef.current.some((c: any) => {
+      const cEmail = String(c.email || '').trim().toLowerCase();
+      const cComp = String(c.company || c.name || '').trim().toLowerCase();
+      return (normEmail && cEmail === normEmail) || (normCompany && cComp === normCompany);
+    });
+    if (alreadyExists) return;
+
     const newClient = {
       id: `client-${Date.now()}`,
       name: lead.contact || lead.company,
       company: lead.company,
-      email: lead.email,
-      phone: lead.phone,
+      email: lead.email || '',
+      phone: lead.phone || '',
       status: 'Active',
     };
     addClient(newClient);
@@ -2549,93 +2649,105 @@ export function DataProvider({ children }: { children: ReactNode }) {
     }));
   };
 
+  const isAutoPunchingOutLockRef = useRef<boolean>(false);
+
   const performAutoPunchOut = async (overrideEndTime?: number) => {
-    if (!isPunchedIn) return;
-    const nowMs = Date.now();
-    const sessionStartTime = activeJobTracker?.startTime || punchInTime || nowMs;
-    const endTime = overrideEndTime
-      ? Math.max(sessionStartTime, Math.min(nowMs, overrideEndTime))
-      : nowMs;
-    const sessionDuration = Math.max(0, Math.floor((endTime - sessionStartTime) / 1000));
-
-    let finalJobId = 'N/A';
-    let finalJobTitle = 'N/A';
-
-    if (activeJobTracker) {
-      finalJobId = activeJobTracker.jobId;
-      const job = jobs.find(j => j.id === finalJobId);
-      if (job) {
-        finalJobTitle = job.title;
-        await updateJob(finalJobId, { trackedTime: (job.trackedTime || 0) + sessionDuration, status: 'Pending', startedAt: null });
-      } else if (finalJobId.startsWith('activity-')) {
-        if (finalJobId === 'activity-courier-drop') finalJobTitle = '📦 Courier Drop-off';
-        else if (finalJobId === 'activity-courier-collect') finalJobTitle = '📦 Courier Collection / Pickup';
-        else if (finalJobId === 'activity-outdoor-visit') finalJobTitle = '🚗 Client Visit / Outdoor Duty';
-        else finalJobTitle = 'Field Duty';
-      } else {
-        finalJobTitle = 'General Work';
-      }
-      setActiveJobTracker(null);
-    } else if (currentUserRole === 'Manager') {
-      finalJobId = 'manager-shift';
-      finalJobTitle = 'Management & Supervision';
-    }
-
-    const loggedStaffId = currentUser?.id || staff[0]?.id || '1';
-    const loggedStaffName = currentUser?.name || staff.find(s => s.id === loggedStaffId)?.name || 'Unknown';
-
-    const todayStr = localDateStr(endTime);
-    const checkOutStr = new Date(endTime).toTimeString().slice(0, 5);
-    const checkInStr = punchInTime ? new Date(punchInTime).toTimeString().slice(0, 5) : checkOutStr;
-
-    await addWorkLog({
-      staff_id: loggedStaffId,
-      staff_name: loggedStaffName,
-      job_id: finalJobId,
-      job_title: finalJobTitle,
-      date: todayStr,
-      start_time: sessionStartTime,
-      end_time: endTime,
-      duration: sessionDuration,
-      hours: sessionDuration / 3600
-    });
-
-    const newPunchSession = { in: checkInStr, out: checkOutStr, jobId: null, jobStartedAt: null };
-    const existingRecord = attendance.find(a => (a.staffId || a.staff_id) === loggedStaffId && a.date === todayStr);
-
-    if (existingRecord) {
-      const existingPunches = existingRecord.punches || [];
-      let hasClosedActive = false;
-      const newPunches = existingPunches.map((p: any) => {
-        if (!p.out) {
-          hasClosedActive = true;
-          return { ...p, out: checkOutStr, jobId: null, jobStartedAt: null };
-        }
-        return p;
-      });
-      if (!hasClosedActive) {
-        newPunches.push(newPunchSession);
-      }
-      await updateAttendance(existingRecord.id, {
-        status: 'Present',
-        check_in: existingRecord.checkIn || existingRecord.check_in || checkInStr,
-        check_out: checkOutStr,
-        punches: newPunches
-      });
-    } else {
-      await addAttendance({
-        staff_id: loggedStaffId,
-        staff_name: loggedStaffName,
-        date: todayStr,
-        status: 'Present',
-        check_in: checkInStr,
-        check_out: checkOutStr,
-        punches: [newPunchSession]
-      });
-    }
-
+    if (!isPunchedIn || isAutoPunchingOutLockRef.current) return;
+    isAutoPunchingOutLockRef.current = true;
+    const capturedPunchInTime = punchInTime;
+    const capturedTracker = activeJobTracker;
     setIsPunchedIn(false);
     setPunchInTime(null);
+    if (capturedTracker) setActiveJobTracker(null);
+    try {
+      const nowMs = Date.now();
+      const sessionStartTime = capturedTracker?.startTime || capturedPunchInTime || nowMs;
+      const endTime = overrideEndTime
+        ? Math.max(sessionStartTime, Math.min(nowMs, overrideEndTime))
+        : nowMs;
+      const sessionDuration = Math.max(0, Math.floor((endTime - sessionStartTime) / 1000));
+
+      let finalJobId = 'N/A';
+      let finalJobTitle = 'N/A';
+
+      if (capturedTracker) {
+        finalJobId = capturedTracker.jobId;
+        const job = jobs.find(j => j.id === finalJobId);
+        if (job) {
+          finalJobTitle = job.title;
+          await updateJob(finalJobId, { trackedTime: (job.trackedTime || 0) + sessionDuration, status: 'Pending', startedAt: null });
+        } else if (finalJobId.startsWith('activity-') || finalJobId.startsWith('fd-')) {
+          const duty = (fieldDuties || []).find(d => d.id === finalJobId);
+          if (duty) finalJobTitle = duty.name;
+          else if (finalJobId === 'activity-courier-drop') finalJobTitle = '📦 Courier Drop-off';
+          else if (finalJobId === 'activity-courier-collect') finalJobTitle = '📦 Courier Collection / Pickup';
+          else if (finalJobId === 'activity-outdoor-visit') finalJobTitle = '🚗 Client Visit / Outdoor Duty';
+          else finalJobTitle = 'Field Duty';
+        } else {
+          finalJobTitle = 'General Work';
+        }
+      } else if (currentUserRole === 'Manager') {
+        finalJobId = 'manager-shift';
+        finalJobTitle = 'Management & Supervision';
+      }
+
+      const loggedStaffId = currentUser?.id || staff[0]?.id || '1';
+      const loggedStaffName = currentUser?.name || staff.find(s => s.id === loggedStaffId)?.name || 'Unknown';
+
+      const todayStr = localDateStr(endTime);
+      const checkOutStr = new Date(endTime).toTimeString().slice(0, 5);
+      const checkInStr = capturedPunchInTime ? new Date(capturedPunchInTime).toTimeString().slice(0, 5) : checkOutStr;
+
+      await addWorkLog({
+        staff_id: loggedStaffId,
+        staff_name: loggedStaffName,
+        job_id: finalJobId,
+        job_title: finalJobTitle,
+        date: todayStr,
+        start_time: sessionStartTime,
+        end_time: endTime,
+        duration: sessionDuration,
+        hours: sessionDuration / 3600
+      });
+
+      const newPunchSession = { in: checkInStr, out: checkOutStr, jobId: null, jobStartedAt: null };
+      const existingRecord = attendance.find(a => (a.staffId || a.staff_id) === loggedStaffId && a.date === todayStr);
+
+      if (existingRecord) {
+        const existingPunches = existingRecord.punches || [];
+        let hasClosedActive = false;
+        const newPunches = existingPunches.map((p: any) => {
+          if (!p.out) {
+            hasClosedActive = true;
+            return { ...p, out: checkOutStr, jobId: null, jobStartedAt: null };
+          }
+          return p;
+        });
+        if (!hasClosedActive) {
+          newPunches.push(newPunchSession);
+        }
+        await updateAttendance(existingRecord.id, {
+          status: 'Present',
+          check_in: existingRecord.checkIn || existingRecord.check_in || checkInStr,
+          check_out: checkOutStr,
+          punches: newPunches,
+          is_punch: true
+        });
+      } else {
+        await addAttendance({
+          staff_id: loggedStaffId,
+          staff_name: loggedStaffName,
+          date: todayStr,
+          status: 'Present',
+          check_in: checkInStr,
+          check_out: checkOutStr,
+          punches: [newPunchSession],
+          is_punch: true
+        });
+      }
+    } finally {
+      isAutoPunchingOutLockRef.current = false;
+    }
   };
 
   const contextValue = useMemo(() => ({
