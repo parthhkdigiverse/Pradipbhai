@@ -16,6 +16,14 @@ class PayrollBase(BaseModel):
 
 class PayrollCreate(PayrollBase):
     id: Optional[str] = None
+    salary: Optional[float] = None
+    bonus: Optional[float] = None
+    deductions: Optional[float] = None
+    net_salary: Optional[float] = None
+    status: Optional[str] = None
+    account_type: Optional[str] = None
+    deduction_reason: Optional[str] = None
+    is_manual_deduction: Optional[bool] = None
 
 class PayrollUpdate(BaseModel):
     salary: Optional[float] = None

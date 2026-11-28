@@ -298,7 +298,7 @@ export function PayrollPage() {
 
     const daysInMonth = getDaysInMonth(targetMonth);
     const workingDays = Math.max(1, daysInMonth - holidaysInMonth);
-    const basicVal = record?.basic !== undefined ? record.basic : (record?.salary !== undefined ? record.salary : emp.baseSalary);
+    const basicVal = record?.basic !== undefined ? record.basic : (record?.salary !== undefined ? record.salary : (emp.baseSalary ?? 0));
     const perDaySalary = basicVal / workingDays;
     
     const leaveDeductions = totalDeductibleLeaveDays * perDaySalary;
@@ -404,7 +404,7 @@ export function PayrollPage() {
       const allSickDates = sicks.flatMap(r => {
         const fDate = r.fromDate || (r as any).from_date;
         const tDate = r.toDate || (r as any).to_date || fDate;
-        return getLeaveDates(fDate, tDate).filter(d => d.startsWith(targetMonth));
+        return getLeaveDates(fDate, tDate).filter(d => d.startsWith(targetMonth) && !holidayDatesSet.has(d));
       });
       const dStr = allSickDates.map(formatShortDate).join(', ');
       const amt = Math.round(deductibleSickInMonth * perDaySalary);
@@ -426,7 +426,7 @@ export function PayrollPage() {
       const allEarnedDates = earneds.flatMap(r => {
         const fDate = r.fromDate || (r as any).from_date;
         const tDate = r.toDate || (r as any).to_date || fDate;
-        return getLeaveDates(fDate, tDate).filter(d => d.startsWith(targetMonth));
+        return getLeaveDates(fDate, tDate).filter(d => d.startsWith(targetMonth) && !holidayDatesSet.has(d));
       });
       const dStr = allEarnedDates.map(formatShortDate).join(', ');
       const amt = Math.round(deductibleEarnedInMonth * perDaySalary);
@@ -527,7 +527,7 @@ export function PayrollPage() {
           ...m,
         };
       }).filter(emp => {
-        const matchSearch = emp.name.toLowerCase().includes(searchTerm.toLowerCase()) || emp.role.toLowerCase().includes(searchTerm.toLowerCase());
+        const matchSearch = (emp.name || '').toLowerCase().includes(searchTerm.toLowerCase()) || (emp.role || '').toLowerCase().includes(searchTerm.toLowerCase());
         const matchStatus = filterStatus === 'All'
           || (filterStatus === 'Pending' && emp.status === 'Pending')
           || (filterStatus === 'Paid' && emp.status === 'Paid')
@@ -603,7 +603,7 @@ export function PayrollPage() {
         holidaysInYear,
       };
     }).filter(emp => {
-      const matchSearch = emp.name.toLowerCase().includes(searchTerm.toLowerCase()) || emp.role.toLowerCase().includes(searchTerm.toLowerCase());
+      const matchSearch = (emp.name || '').toLowerCase().includes(searchTerm.toLowerCase()) || (emp.role || '').toLowerCase().includes(searchTerm.toLowerCase());
       const matchStatus = filterStatus === 'All'
         || (filterStatus === 'Pending' && emp.paidMonthsCount < 12)
         || (filterStatus === 'Paid' && emp.paidMonthsCount === 12)
@@ -767,6 +767,7 @@ export function PayrollPage() {
   };
 
   const markAllPaid = async () => {
+    if (!canManagePayroll) return;
     const recordsToUpsert: any[] = [];
 
     if (filterMode === 'yearly') {
@@ -881,13 +882,15 @@ export function PayrollPage() {
             </div>
           )}
           
-          <button 
-            onClick={markAllPaid}
-            className="px-4 py-2 bg-primary hover:bg-primary text-white rounded-xl text-sm font-bold shadow-md shadow-primary/20 hover:shadow-lg hover:shadow-primary/20 transition-all hover:-translate-y-0.5 flex items-center gap-2"
-          >
-            <CheckCircle className="w-4 h-4" />
-            {filterMode === 'yearly' ? `Mark FY Paid (${getFYLabel(selectedFY)})` : 'Mark All Paid'}
-          </button>
+          {canManagePayroll && (
+            <button 
+              onClick={markAllPaid}
+              className="px-4 py-2 bg-primary hover:bg-primary text-white rounded-xl text-sm font-bold shadow-md shadow-primary/20 hover:shadow-lg hover:shadow-primary/20 transition-all hover:-translate-y-0.5 flex items-center gap-2"
+            >
+              <CheckCircle className="w-4 h-4" />
+              {filterMode === 'yearly' ? `Mark FY Paid (${getFYLabel(selectedFY)})` : 'Mark All Paid'}
+            </button>
+          )}
         </div>
       </div>
 
@@ -1089,8 +1092,8 @@ export function PayrollPage() {
                         </div>
                       ) : (
                         <div className="text-right">
-                          <span className="font-bold text-gray-800 text-sm">₹{emp.basic.toLocaleString()}</span>
-                          <span className="text-[10px] text-gray-500 block font-medium">₹{emp.baseSalary.toLocaleString()}/mo</span>
+                          <span className="font-bold text-gray-800 text-sm">₹{(emp.basic ?? 0).toLocaleString()}</span>
+                          <span className="text-[10px] text-gray-500 block font-medium">₹{(emp.baseSalary ?? 0).toLocaleString()}/mo</span>
                         </div>
                       )}
                     </td>
@@ -1167,11 +1170,11 @@ export function PayrollPage() {
                                   month: selectedMonth,
                                   workingDays: emp.workingDays,
                                   perDaySalary: emp.perDaySalary,
-                                  currentDeduction: 0,
-                                  calculatedDeductions: 0,
-                                  deductionReason: '',
-                                  deductionBreakdown: [],
-                                  autoDeductionNote: ''
+                                  currentDeduction: emp.deductions,
+                                  calculatedDeductions: emp.calculatedDeductions,
+                                  deductionReason: emp.deductionReason || '',
+                                  deductionBreakdown: emp.deductionBreakdown || [],
+                                  autoDeductionNote: emp.autoDeductionNote || ''
                                 })}
                                 className="mt-1 text-[10px] text-gray-400 hover:text-rose-600 font-medium transition-colors"
                               >
@@ -1613,8 +1616,97 @@ export function PayrollPage() {
               <button onClick={() => setSelectedPayslip(null)} className="px-5 py-2.5 text-sm font-bold text-gray-600 hover:text-gray-800 hover:bg-gray-200 rounded-xl transition-all">
                 Close
               </button>
-              <button onClick={() => { alert(selectedPayslip.mode === 'yearly' ? 'Downloading Annual Statement PDF...' : 'Downloading payslip...'); setSelectedPayslip(null); }} className="px-5 py-2.5 bg-primary hover:bg-primary/90 text-white rounded-xl text-sm font-bold shadow-lg shadow-primary/20 hover:shadow-xl hover:shadow-primary/30 transition-all hover:-translate-y-0.5 flex items-center gap-2">
-                <FileText className="w-4 h-4" /> Download PDF
+              <button
+                type="button"
+                onClick={() => {
+                  const esc = (v: any) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                  const isYearly = selectedPayslip.mode === 'yearly';
+                  const title = isYearly
+                    ? `Annual Payroll Statement (${esc(selectedPayslip.year)})`
+                    : `Salary Payslip (${esc(selectedMonth)})`;
+                  const breakdownRows = (selectedPayslip.deductionBreakdown || [])
+                    .map((item: any) => `
+                      <tr>
+                        <td>${esc(item.title)}${item.dates ? ` <span class="muted">(${esc(item.dates)})</span>` : ''}${item.reason ? `<div class="muted">${esc(item.reason)}</div>` : ''}</td>
+                        <td class="num">${item.amount !== undefined ? `${item.amount < 0 ? '+' : '-'}₹${Math.abs(item.amount).toLocaleString()}` : ''}</td>
+                      </tr>
+                    `)
+                    .join('');
+                  const monthRows = isYearly
+                    ? (selectedPayslip.monthDataList || [])
+                        .map((m: any) => `
+                          <tr>
+                            <td>${esc(m.displayMonth || m.month)}</td>
+                            <td class="num">₹${Number(m.basic || 0).toLocaleString()}</td>
+                            <td class="num">₹${Number(m.deductions || 0).toLocaleString()}</td>
+                            <td class="num"><strong>₹${Number(m.netPay || 0).toLocaleString()}</strong></td>
+                            <td>${esc(m.status)}</td>
+                          </tr>
+                        `)
+                        .join('')
+                    : '';
+                  const html = `<!doctype html><html><head><meta charset="utf-8" /><title>${title} - ${esc(selectedPayslip.name)}</title>
+                    <style>
+                      body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #1f2937; padding: 32px; max-width: 820px; margin: 0 auto; }
+                      h1 { font-size: 20px; margin: 0 0 4px; }
+                      .sub { color: #6b7280; font-size: 12px; margin-bottom: 20px; }
+                      .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #e5e7eb; padding-bottom: 14px; margin-bottom: 18px; }
+                      .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 700; background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; }
+                      table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
+                      th, td { padding: 8px 10px; border-bottom: 1px solid #e5e7eb; text-align: left; }
+                      th { background: #f9fafb; font-size: 11px; text-transform: uppercase; color: #6b7280; }
+                      .num { text-align: right; white-space: nowrap; }
+                      .muted { color: #6b7280; font-size: 11px; }
+                      .total-row td { font-weight: 800; font-size: 15px; border-top: 2px solid #d1d5db; background: #f0fdf4; color: #065f46; }
+                      .stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-top: 16px; }
+                      .stat { background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 8px; padding: 8px; text-align: center; }
+                      .stat b { display: block; font-size: 16px; }
+                      .stat span { font-size: 10px; text-transform: uppercase; color: #6b7280; }
+                      @media print { body { padding: 12px; } }
+                    </style></head><body>
+                    <div class="header">
+                      <div>
+                        <h1>${esc(selectedPayslip.name)}</h1>
+                        <div class="sub">${esc(selectedPayslip.role || 'Staff')} • ${title}</div>
+                      </div>
+                      <div style="text-align:right">
+                        <span class="badge">${isYearly ? `${selectedPayslip.paidMonthsCount}/12 Months Paid` : esc(selectedPayslip.status)}</span>
+                        ${!isYearly && selectedPayslip.status === 'Paid' ? `<div class="muted" style="margin-top:4px">Paid via: ${esc(selectedPayslip.paymentAccount || 'Current')} Account</div>` : ''}
+                      </div>
+                    </div>
+                    <table>
+                      <thead><tr><th>Component</th><th class="num">Amount</th></tr></thead>
+                      <tbody>
+                        <tr><td>${isYearly ? 'Annual Basic Salary' : 'Basic Salary'}</td><td class="num">₹${Number(selectedPayslip.basic || 0).toLocaleString()}</td></tr>
+                        ${selectedPayslip.deductionReason ? `<tr><td>Deduction Note</td><td class="num">${esc(selectedPayslip.deductionReason)}</td></tr>` : ''}
+                        ${breakdownRows}
+                        <tr><td>${isYearly ? 'Annual Deductions' : 'Total Deductions'}</td><td class="num" style="color:#dc2626">-₹${Number(selectedPayslip.deductions || 0).toLocaleString()}</td></tr>
+                        <tr class="total-row"><td>${isYearly ? 'Annual Net Pay' : 'Net Pay'}</td><td class="num">₹${Number(selectedPayslip.netPay || 0).toLocaleString()}</td></tr>
+                      </tbody>
+                    </table>
+                    <div class="stats">
+                      <div class="stat"><b>${selectedPayslip.stats?.daysPresent ?? 0}</b><span>Present</span></div>
+                      <div class="stat"><b>${selectedPayslip.stats?.daysAbsent ?? 0}</b><span>Absent</span></div>
+                      <div class="stat"><b>${selectedPayslip.stats?.daysHalf ?? 0}</b><span>Half Day</span></div>
+                      <div class="stat"><b>${selectedPayslip.stats?.daysLeave ?? 0}</b><span>Paid Leave</span></div>
+                      <div class="stat"><b>${selectedPayslip.stats?.unpaidLeaveDays ?? 0}</b><span>Unpaid Leave</span></div>
+                    </div>
+                    ${isYearly && monthRows ? `<h3 style="margin-top:20px;font-size:14px">Monthly Breakdown</h3><table><thead><tr><th>Month</th><th class="num">Basic</th><th class="num">Deductions</th><th class="num">Net Pay</th><th>Status</th></tr></thead><tbody>${monthRows}</tbody></table>` : ''}
+                  </body></html>`;
+                  const printWin = window.open('', '_blank', 'width=860,height=920');
+                  if (printWin) {
+                    printWin.document.open();
+                    printWin.document.write(html);
+                    printWin.document.close();
+                    printWin.focus();
+                    setTimeout(() => { printWin.print(); }, 250);
+                  } else {
+                    window.print();
+                  }
+                }}
+                className="px-5 py-2.5 bg-primary hover:bg-primary/90 text-white rounded-xl text-sm font-bold shadow-lg shadow-primary/20 hover:shadow-xl hover:shadow-primary/30 transition-all hover:-translate-y-0.5 flex items-center gap-2 cursor-pointer"
+              >
+                <FileText className="w-4 h-4" /> Download / Print PDF
               </button>
             </div>
           </div>
