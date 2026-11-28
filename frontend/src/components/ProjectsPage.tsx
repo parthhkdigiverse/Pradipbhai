@@ -14,6 +14,7 @@ export function ProjectsPage() {
   const { clients, jobs, products, addProject, updateProject, deleteProject, currentUserRole, hasPermission } = useData();
   const isEmployee = currentUserRole !== 'Admin' && currentUserRole !== 'Manager';
   const canCreateEditProjects = hasPermission(currentUserRole, 'Create/Edit Projects');
+  const canCreateEditClients = hasPermission(currentUserRole, 'Create/Edit Clients');
   const canDeleteProjects = hasPermission(currentUserRole, 'Delete Projects') || currentUserRole === 'Admin';
   const [searchTerm, setSearchTerm] = useState('');
   
@@ -149,8 +150,13 @@ export function ProjectsPage() {
     setEditingClientIndex(null);
   };
 
-  const handleSaveProject = (e: React.FormEvent) => {
+  const handleSaveProject = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canCreateEditProjects) return;
+    if (!editingClientIndex && !selectedClientId) {
+      alert('Please select a client (or add a new client first) before saving the project.');
+      return;
+    }
     const dataToSave = { ...projectFormData };
     if (isEmployee) {
       if (editingClientIndex) {
@@ -162,9 +168,9 @@ export function ProjectsPage() {
       }
     }
     if (editingClientIndex) {
-      updateProject(editingClientIndex.clientId, editingClientIndex.projectIndex, dataToSave);
+      await updateProject(editingClientIndex.clientId, editingClientIndex.projectIndex, dataToSave);
     } else if (selectedClientId) {
-      addProject(selectedClientId, dataToSave);
+      await addProject(selectedClientId, dataToSave);
     }
     handleCloseProjectModal();
   };
@@ -464,23 +470,25 @@ export function ProjectsPage() {
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <label className="text-xs font-semibold text-gray-600 uppercase tracking-wider block">Select Client <span className="text-rose-500">*</span></label>
-                    <button
-                      type="button"
-                      onClick={() => { setQuickClientName(''); setIsQuickClientModalOpen(true); }}
-                      className="text-xs font-bold text-indigo-700 hover:text-indigo-900 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200/80 px-2 py-0.5 rounded-lg transition-colors flex items-center gap-1 shadow-2xs"
-                    >
-                      <Plus className="w-3.5 h-3.5 text-indigo-600" /> Add Client
-                    </button>
+                    {canCreateEditClients && (
+                      <button
+                        type="button"
+                        onClick={() => { setQuickClientName(''); setIsQuickClientModalOpen(true); }}
+                        className="text-xs font-bold text-indigo-700 hover:text-indigo-900 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200/80 px-2 py-0.5 rounded-lg transition-colors flex items-center gap-1 shadow-2xs"
+                      >
+                        <Plus className="w-3.5 h-3.5 text-indigo-600" /> Add Client
+                      </button>
+                    )}
                   </div>
                   <SearchableSelect
                     value={selectedClientId}
                     onChange={setSelectedClientId}
                     options={clients.map(c => ({ value: c.id, label: c.company || c.name || c.contact || 'Client' }))}
                     placeholder="Select client..."
-                    onCreateOption={(query) => {
+                    onCreateOption={canCreateEditClients ? (query) => {
                       setQuickClientName(query);
                       setIsQuickClientModalOpen(true);
-                    }}
+                    } : undefined}
                     createOptionLabel="Add Client"
                   />
                 </div>
@@ -535,7 +543,12 @@ export function ProjectsPage() {
               <div className={`grid ${!isEmployee ? 'grid-cols-2' : 'grid-cols-1'} gap-4`}>
                 <div>
                   <label className="text-xs font-semibold text-gray-600 uppercase tracking-wider mb-1 block">Status</label>
-                  <select disabled title="Status is calculated automatically from Jobs" value={projectFormData.status} onChange={e => setProjectFormData({...projectFormData, status: e.target.value})} className="w-full px-3 py-2 bg-gray-100/50 border border-white/60 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary/50 transition-all text-gray-400 cursor-not-allowed">
+                  <select
+                    disabled={!canCreateEditProjects}
+                    value={projectFormData.status}
+                    onChange={e => setProjectFormData({...projectFormData, status: e.target.value})}
+                    className={`w-full px-3 py-2 border border-white/60 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary/50 transition-all ${canCreateEditProjects ? 'bg-white/50 text-gray-800 cursor-pointer' : 'bg-gray-100/50 text-gray-400 cursor-not-allowed'}`}
+                  >
                     <option value="Planning">Planning</option>
                     <option value="In Progress">In Progress</option>
                     <option value="Active">Active</option>

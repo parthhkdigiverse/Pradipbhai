@@ -36,6 +36,7 @@ export function ClientsPage() {
   } = useData();
   const canCreateEditClients = hasPermission(currentUserRole, 'Create/Edit Clients') || currentUserRole === 'Admin';
   const canDeleteClients = hasPermission(currentUserRole, 'Delete Clients') || currentUserRole === 'Admin';
+  const canCreateEditProjects = hasPermission(currentUserRole, 'Create/Edit Projects');
   const canDeleteProjects = hasPermission(currentUserRole, 'Delete Projects') || currentUserRole === 'Admin';
   const [searchTerm, setSearchTerm] = useState('');
   const [filterStatus, setFilterStatus] = useState('All');
@@ -203,13 +204,14 @@ export function ClientsPage() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isModalOpen, isProjectModalOpen]);
 
-  const handleSaveProject = (e: React.FormEvent) => {
+  const handleSaveProject = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canCreateEditProjects) return;
     if (projectClientId) {
       if (editingProjectIndex !== null) {
-        updateProject(projectClientId, editingProjectIndex, projectFormData);
+        await updateProject(projectClientId, editingProjectIndex, projectFormData);
       } else {
-        addProject(projectClientId, projectFormData);
+        await addProject(projectClientId, projectFormData);
       }
     }
     handleCloseProjectModal();
@@ -349,6 +351,14 @@ export function ClientsPage() {
       case "Onboarding": colorClass = "bg-primary/10 text-primary border-primary"; break;
       case "Inactive": colorClass = "bg-gray-100 text-gray-700 border-gray-200"; break;
       default: colorClass = "bg-slate-100 text-slate-700 border-slate-200"; break;
+    }
+
+    if (!canCreateEditClients) {
+      return (
+        <span className={`${colorClass} px-2.5 py-1 rounded-md text-xs font-bold border uppercase tracking-wide inline-block`}>
+          {status}
+        </span>
+      );
     }
 
     return (
@@ -686,9 +696,11 @@ export function ClientsPage() {
                                 <h4 className="text-sm font-bold text-gray-800 flex items-center gap-2">
                                   <Briefcase className="w-4 h-4 text-primary" /> Active Projects
                                 </h4>
-                                <button onClick={() => handleOpenProjectModal(client.id)} className="text-xs font-semibold text-primary hover:text-primary flex items-center gap-1 bg-primary/10 px-2 py-1 rounded">
-                                  <Plus className="w-3 h-3" /> New Project
-                                </button>
+                                {canCreateEditProjects && (
+                                  <button onClick={() => handleOpenProjectModal(client.id)} className="text-xs font-semibold text-primary hover:text-primary flex items-center gap-1 bg-primary/10 px-2 py-1 rounded">
+                                    <Plus className="w-3 h-3" /> New Project
+                                  </button>
+                                )}
                               </div>
                               
                               {client.projects && client.projects.length > 0 ? (
@@ -702,9 +714,11 @@ export function ClientsPage() {
                                             <div className="mt-0.5">{getProjectStatusBadge(proj.status)}</div>
                                           </div>
                                           <div className="flex items-center gap-1 shrink-0">
-                                            <button onClick={() => handleOpenProjectModal(client.id, idx)} className="p-1 text-gray-400 hover:text-primary hover:bg-primary/10 rounded transition-colors" title="Edit Project">
-                                              <Edit className="w-3.5 h-3.5" />
-                                            </button>
+                                            {canCreateEditProjects && (
+                                              <button onClick={() => handleOpenProjectModal(client.id, idx)} className="p-1 text-gray-400 hover:text-primary hover:bg-primary/10 rounded transition-colors" title="Edit Project">
+                                                <Edit className="w-3.5 h-3.5" />
+                                              </button>
+                                            )}
                                             {canDeleteProjects && (
                                               <button 
                                                 onClick={async () => {
@@ -985,10 +999,16 @@ export function ClientsPage() {
               <div className="grid grid-cols-1 sm:grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="text-xs font-semibold text-gray-600 uppercase tracking-wider mb-1 block">Status</label>
-                  <select disabled title="Status is calculated automatically from Jobs" value={projectFormData.status} onChange={e => setProjectFormData({...projectFormData, status: e.target.value})} className="w-full px-3 py-2 bg-gray-100/50 border border-white/60 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary/50 transition-all text-gray-400 cursor-not-allowed">
+                  <select
+                    disabled={!canCreateEditProjects}
+                    value={projectFormData.status}
+                    onChange={e => setProjectFormData({...projectFormData, status: e.target.value})}
+                    className={`w-full px-3 py-2 border border-white/60 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary/50 transition-all ${canCreateEditProjects ? 'bg-white/50 text-gray-800 cursor-pointer' : 'bg-gray-100/50 text-gray-400 cursor-not-allowed'}`}
+                  >
                     <option value="Planning">Planning</option>
                     <option value="In Progress">In Progress</option>
                     <option value="Active">Active</option>
+                    <option value="On Hold">On Hold</option>
                     <option value="Completed">Completed</option>
                   </select>
                 </div>
