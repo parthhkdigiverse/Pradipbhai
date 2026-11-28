@@ -1,11 +1,15 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useRef } from 'react';
 import { Calendar, Search, CheckCircle, Check, X, User, Clock, History, AlertTriangle, Edit2, Plus, Trash2 } from 'lucide-react';
 import { useData } from '../context/DataContext';
 import { SearchableSelect } from './SearchableSelect';
 
 export function AttendancePage() {
-  const { staff, attendance, updateAttendance, addAttendance, currentUserRole, currentUser, holidays } = useData();
-  const isAdminOrManager = currentUserRole === 'Admin' || currentUserRole === 'Manager';
+  const { staff, attendance, updateAttendance, addAttendance, currentUserRole, currentUser, holidays, hasPermission } = useData();
+  const canManageAttendance =
+    currentUserRole === 'Admin' ||
+    currentUserRole === 'Manager' ||
+    hasPermission(currentUserRole, 'Manage Payroll') ||
+    hasPermission(currentUserRole, 'Approve/Reject Leaves');
   const [activeTab, setActiveTab] = useState<'daily' | 'employee' | 'history'>('daily');
   
   const [searchTerm, setSearchTerm] = useState('');
@@ -17,13 +21,13 @@ export function AttendancePage() {
   // Filter staff list according to role
   // Filter staff list according to role
   const displayStaff = useMemo(() => {
-    if (isAdminOrManager) return staff;
+    if (canManageAttendance) return staff;
     const userStaff = staff.filter(s => s.id === currentUser?.id || (s.email && s.email.toLowerCase() === currentUser?.email?.toLowerCase()) || (s.name && currentUser?.name && s.name.toLowerCase() === currentUser.name.toLowerCase()));
     if (userStaff.length === 0 && currentUser) {
       return [{ id: currentUser.id || 'current-user', name: currentUser.name || 'Employee', role: currentUser.role || 'Employee', email: currentUser.email || '' }];
     }
     return userStaff;
-  }, [staff, isAdminOrManager, currentUser]);
+  }, [staff, canManageAttendance, currentUser]);
 
   // Employee-wise view state
   const [selectedStaffId, setSelectedStaffId] = useState<string>(displayStaff[0]?.id || currentUser?.id || '');
@@ -71,7 +75,7 @@ export function AttendancePage() {
         status: record?.status || (holidayOnSelectedDate ? 'Holiday' : 'Unmarked'),
         checkIn: record?.checkIn || record?.check_in || '',
         checkOut: record?.checkOut || record?.check_out || '',
-        punches: record?.punches || (record?.checkIn ? [{ in: record.checkIn, out: record.checkOut }] : []),
+        punches: record?.punches || ((record?.checkIn || record?.check_in) ? [{ in: record.checkIn || record.check_in, out: record.checkOut || record.check_out || '' }] : []),
         isLate: record?.isLate || record?.is_late || false,
         lateMinutes: record?.lateMinutes || record?.late_minutes || 0,
         penaltyAmount: record?.penaltyAmount || record?.penalty_amount || 0,
@@ -82,7 +86,7 @@ export function AttendancePage() {
       const matchStatus = filterStatus === 'All' || emp.status === filterStatus;
       return matchSearch && matchStatus;
     });
-  }, [displayStaff, attendance, selectedDate, searchTerm, filterStatus]);
+  }, [displayStaff, attendance, selectedDate, searchTerm, filterStatus, holidayOnSelectedDate]);
 
   // Employee-wise history calculation
   const employeeHistory = useMemo(() => {
@@ -147,25 +151,41 @@ export function AttendancePage() {
       .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
   }, [attendance, displayStaff, searchTerm, historyStaffId, filterStatus, historyDateFrom, historyDateTo]);
 
-  const handleUpdateAttendance = async (staffId: string, updates: any) => {
-    const existing = attendance.find(a => (a.staffId || a.staff_id) === staffId && a.date === selectedDate);
-    const staffMember = displayStaff.find(s => s.id === staffId) || staff.find(s => s.id === staffId);
-    if (existing) {
-      await updateAttendance(existing.id, updates);
-    } else {
-      await addAttendance({
-        staffId,
-        staff_id: staffId,
-        staffName: staffMember?.name || 'Employee',
-        staff_name: staffMember?.name || 'Employee',
-        date: selectedDate,
-        status: 'Present',
-        checkIn: '',
-        checkOut: '',
-        punches: [],
-        ...updates
+  const rowUpdateQueueRef = useRef<Record<string, Promise<void>>>({});
+  const createdRecordIdRef = useRef<Record<string, string>>({});
+
+  const handleUpdateAttendance = (staffId: string, updates: any) => {
+    const targetDate = selectedDate;
+    const key = `${staffId}:${targetDate}`;
+    const prevQueue = rowUpdateQueueRef.current[key] || Promise.resolve();
+    const nextQueue = prevQueue
+      .catch(() => {})
+      .then(async () => {
+        const existing = attendance.find(a => (a.staffId || a.staff_id) === staffId && a.date === targetDate);
+        const knownId = existing?.id || createdRecordIdRef.current[key];
+        const staffMember = displayStaff.find(s => s.id === staffId) || staff.find(s => s.id === staffId);
+        if (knownId) {
+          await updateAttendance(knownId, updates);
+        } else {
+          const created = await addAttendance({
+            staffId,
+            staff_id: staffId,
+            staffName: staffMember?.name || 'Employee',
+            staff_name: staffMember?.name || 'Employee',
+            date: targetDate,
+            status: 'Present',
+            checkIn: '',
+            checkOut: '',
+            punches: [],
+            ...updates
+          });
+          if (created?.id) {
+            createdRecordIdRef.current[key] = created.id;
+          }
+        }
       });
-    }
+    rowUpdateQueueRef.current[key] = nextQueue;
+    return nextQueue;
   };
 
   const [editingRecord, setEditingRecord] = useState<{
@@ -234,8 +254,8 @@ export function AttendancePage() {
     if (!editingRecord) return;
     const newPunches = [...editingRecord.punches];
     newPunches[index] = { ...newPunches[index], [field]: value };
-    const firstIn = newPunches[0]?.in || editingRecord.checkIn;
-    const lastOut = newPunches[newPunches.length - 1]?.out || editingRecord.checkOut;
+    const firstIn = newPunches[0]?.in ?? '';
+    const lastOut = newPunches[newPunches.length - 1]?.out ?? '';
     setEditingRecord({
       ...editingRecord,
       punches: newPunches,
@@ -247,22 +267,22 @@ export function AttendancePage() {
   const handleAddSession = () => {
     if (!editingRecord) return;
     const lastPunch = editingRecord.punches[editingRecord.punches.length - 1];
-    const defaultIn = lastPunch?.out || '09:00';
-    const defaultOut = '18:00';
+    const defaultIn = lastPunch ? (lastPunch.out || '09:00') : (editingRecord.checkIn || '09:00');
+    const defaultOut = lastPunch ? '18:00' : (editingRecord.checkOut || '18:00');
     const newPunches = [...editingRecord.punches, { in: defaultIn, out: defaultOut }];
     setEditingRecord({
       ...editingRecord,
       punches: newPunches,
-      checkIn: newPunches[0]?.in || editingRecord.checkIn,
-      checkOut: newPunches[newPunches.length - 1]?.out || editingRecord.checkOut
+      checkIn: newPunches[0]?.in ?? '',
+      checkOut: newPunches[newPunches.length - 1]?.out ?? ''
     });
   };
 
   const handleDeleteSession = (index: number) => {
     if (!editingRecord) return;
     const newPunches = editingRecord.punches.filter((_, i) => i !== index);
-    const firstIn = newPunches[0]?.in || '';
-    const lastOut = newPunches[newPunches.length - 1]?.out || '';
+    const firstIn = newPunches[0]?.in ?? '';
+    const lastOut = newPunches[newPunches.length - 1]?.out ?? '';
     setEditingRecord({
       ...editingRecord,
       punches: newPunches,
@@ -275,9 +295,20 @@ export function AttendancePage() {
     if (!editingRecord || !editingRecord.staffId || !editingRecord.date) return;
 
     const clearsWorkTimes = editingRecord.status === 'Absent' || editingRecord.status === 'Leave' || editingRecord.status === 'Holiday' || editingRecord.status === 'Unmarked';
-    const updatedPunches = clearsWorkTimes ? [] : editingRecord.punches;
-    const firstIn = clearsWorkTimes ? '' : (updatedPunches[0]?.in || editingRecord.checkIn);
-    const lastOut = clearsWorkTimes ? '' : (updatedPunches[updatedPunches.length - 1]?.out || editingRecord.checkOut);
+    const rawPunches = clearsWorkTimes
+      ? []
+      : (editingRecord.punches.length > 0
+          ? editingRecord.punches
+          : ((editingRecord.checkIn || editingRecord.checkOut)
+              ? [{ in: editingRecord.checkIn || '', out: editingRecord.checkOut || '' }]
+              : []));
+    const updatedPunches = rawPunches;
+    const firstIn = clearsWorkTimes
+      ? ''
+      : (updatedPunches.length > 0 ? (updatedPunches[0]?.in ?? '') : editingRecord.checkIn);
+    const lastOut = clearsWorkTimes
+      ? ''
+      : (updatedPunches.length > 0 ? (updatedPunches[updatedPunches.length - 1]?.out ?? '') : editingRecord.checkOut);
     const isLateFlag = clearsWorkTimes ? false : Boolean(editingRecord.isLate);
     const lateMins = isLateFlag ? Math.max(0, Number(editingRecord.lateMinutes) || 0) : 0;
     const penaltyAmt = isLateFlag ? Math.max(0, Number(editingRecord.penaltyAmount) || 0) : 0;
@@ -299,14 +330,16 @@ export function AttendancePage() {
       warning_note: editingRecord.warningNote.trim(),
     };
 
+    const targetKey = `${editingRecord.staffId}:${editingRecord.date}`;
     const existingMatch = editingRecord.id
       ? { id: editingRecord.id }
-      : attendance.find(a => (a.staffId || a.staff_id) === editingRecord.staffId && a.date === editingRecord.date);
+      : attendance.find(a => (a.staffId || a.staff_id) === editingRecord.staffId && a.date === editingRecord.date) ||
+        (createdRecordIdRef.current[targetKey] ? { id: createdRecordIdRef.current[targetKey] } : undefined);
 
     if (existingMatch?.id) {
       await updateAttendance(existingMatch.id, payload);
     } else {
-      await addAttendance({
+      const created = await addAttendance({
         staffId: editingRecord.staffId,
         staff_id: editingRecord.staffId,
         staffName: editingRecord.staffName,
@@ -314,6 +347,9 @@ export function AttendancePage() {
         date: editingRecord.date,
         ...payload
       });
+      if (created?.id) {
+        createdRecordIdRef.current[targetKey] = created.id;
+      }
     }
     setEditingRecord(null);
   };
@@ -359,7 +395,7 @@ export function AttendancePage() {
         </div>
         
         <div className="flex flex-wrap items-center gap-3">
-          {isAdminOrManager && (
+          {canManageAttendance && (
             <button
               type="button"
               onClick={() => handleOpenOverrideNewModal()}
@@ -383,7 +419,7 @@ export function AttendancePage() {
             <Calendar className="w-4 h-4" />
             Daily Entry
           </button>
-          {isAdminOrManager && (
+          {canManageAttendance && (
             <button
               onClick={() => setActiveTab('employee')}
               className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
@@ -440,7 +476,7 @@ export function AttendancePage() {
           />
         </div>
 
-        {activeTab === 'history' && isAdminOrManager && (
+        {activeTab === 'history' && canManageAttendance && (
           <>
             <div className="w-full sm:w-48 shrink-0">
               <SearchableSelect
@@ -498,7 +534,7 @@ export function AttendancePage() {
                 className="px-4 py-1.5 bg-white/80 border border-white/80 rounded-xl text-sm font-bold focus:outline-none focus:ring-2 focus:ring-primary/50 shadow-sm text-gray-800 cursor-pointer"
               />
             </div>
-            {isAdminOrManager && (
+            {canManageAttendance && (
               <button 
                 onClick={markAllPresent}
                 className="px-4 py-2 bg-primary hover:bg-primary text-white rounded-xl text-xs font-bold shadow-md shadow-primary/20 hover:shadow-lg hover:shadow-primary/20 transition-all hover:-translate-y-0.5 flex items-center gap-2"
@@ -559,7 +595,7 @@ export function AttendancePage() {
                                 punches: nextPunches,
                               });
                             }}
-                            disabled={!isAdminOrManager || record.status === 'Absent' || record.status === 'Leave' || record.status === 'Holiday'}
+                            disabled={!canManageAttendance || record.status === 'Absent' || record.status === 'Leave' || record.status === 'Holiday'}
                             className="px-2 py-1 bg-white/50 border border-white/60 rounded text-xs focus:ring-1 focus:ring-primary/50 w-24 text-center disabled:opacity-50"
                           />
                         </td>
@@ -578,7 +614,7 @@ export function AttendancePage() {
                                 punches: nextPunches,
                               });
                             }}
-                            disabled={!isAdminOrManager || record.status === 'Absent' || record.status === 'Leave' || record.status === 'Holiday'}
+                            disabled={!canManageAttendance || record.status === 'Absent' || record.status === 'Leave' || record.status === 'Holiday'}
                             className="px-2 py-1 bg-white/50 border border-white/60 rounded text-xs focus:ring-1 focus:ring-primary/50 w-24 text-center disabled:opacity-50"
                           />
                         </td>
@@ -629,7 +665,7 @@ export function AttendancePage() {
                                   ...(clearTimes ? { checkIn: '', checkOut: '', punches: [], isLate: false, lateMinutes: 0, penaltyAmount: 0 } : {})
                                 });
                               }}
-                              disabled={!isAdminOrManager}
+                              disabled={!canManageAttendance}
                               className={`px-2 py-1 rounded text-[10px] font-bold border uppercase tracking-wide cursor-pointer appearance-none text-center outline-none ${getStatusBadge(record.status)} disabled:opacity-75 disabled:cursor-not-allowed`}
                             >
                               <option value="Unmarked">Unmarked</option>
@@ -649,7 +685,7 @@ export function AttendancePage() {
                           </div>
                         </td>
                         <td className="py-4 px-6 text-center">
-                          {isAdminOrManager && (
+                          {canManageAttendance && (
                             <div className="flex items-center justify-center gap-2 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
                               <button 
                                 onClick={() => handleUpdateAttendance(record.id, {
@@ -718,7 +754,7 @@ export function AttendancePage() {
       )}
 
       {/* TAB 2: EMPLOYEE-WISE ATTENDANCE HISTORY */}
-      {activeTab === 'employee' && isAdminOrManager && (
+      {activeTab === 'employee' && canManageAttendance && (
         <div className="space-y-6">
           {/* Employee Selector Bar */}
           <div className="glass-panel p-5 rounded-2xl border border-white/60 bg-white/40 backdrop-blur-md flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -827,7 +863,7 @@ export function AttendancePage() {
                     <th className="py-4 px-6 text-center">Last Out</th>
                     <th className="py-4 px-6 text-center">Punch Sessions (Breaks)</th>
                     <th className="py-4 px-6 text-center">Status</th>
-                    {isAdminOrManager && <th className="py-4 px-6 text-center">Action</th>}
+                    {canManageAttendance && <th className="py-4 px-6 text-center">Action</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100">
@@ -835,14 +871,16 @@ export function AttendancePage() {
                     employeeHistory.records.map((rec) => {
                       const dateObj = new Date(rec.date);
                       const dayName = isNaN(dateObj.getTime()) ? '-' : dateObj.toLocaleDateString('en-US', { weekday: 'long' });
-                      const punches = rec.punches || (rec.checkIn ? [{ in: rec.checkIn, out: rec.checkOut }] : []);
+                      const checkInVal = rec.checkIn ?? rec.check_in ?? '';
+                      const checkOutVal = rec.checkOut ?? rec.check_out ?? '';
+                      const punches = rec.punches || (checkInVal ? [{ in: checkInVal, out: checkOutVal }] : []);
 
                       return (
                         <tr key={rec.id} className="hover:bg-white/60 transition-colors">
                           <td className="py-4 px-6 font-bold text-gray-800">{rec.date}</td>
                           <td className="py-4 px-6 font-medium text-gray-500">{dayName}</td>
-                          <td className="py-4 px-6 text-center font-semibold text-gray-700">{rec.checkIn || '--:--'}</td>
-                          <td className="py-4 px-6 text-center font-semibold text-gray-700">{rec.checkOut || '--:--'}</td>
+                          <td className="py-4 px-6 text-center font-semibold text-gray-700">{checkInVal || '--:--'}</td>
+                          <td className="py-4 px-6 text-center font-semibold text-gray-700">{checkOutVal || '--:--'}</td>
                           <td className="py-4 px-6 text-center">
                             {punches.length > 0 ? (() => {
                               const displayPunch = punches.find((p: any) => !p.out) || punches[punches.length - 1];
@@ -886,7 +924,7 @@ export function AttendancePage() {
                               )}
                             </div>
                           </td>
-                          {isAdminOrManager && (
+                          {canManageAttendance && (
                             <td className="py-4 px-6 text-center">
                               <button
                                 onClick={() => handleOpenEditModal(rec, employeeHistory.emp?.id, employeeHistory.emp?.name)}
@@ -903,7 +941,7 @@ export function AttendancePage() {
                     })
                   ) : (
                     <tr>
-                      <td colSpan={6} className="py-12 text-center text-gray-500">
+                      <td colSpan={canManageAttendance ? 7 : 6} className="py-12 text-center text-gray-500">
                         <div className="flex flex-col items-center justify-center">
                           <Calendar className="w-12 h-12 text-gray-300 mb-4" />
                           <p>No attendance records found for this employee in {monthFilter}.</p>
@@ -941,13 +979,15 @@ export function AttendancePage() {
                     <th className="py-4 px-6 text-center">Last Out</th>
                     <th className="py-4 px-6 text-center">Punch Sessions (Breaks)</th>
                     <th className="py-4 px-6 text-center">Status</th>
-                    {isAdminOrManager && <th className="py-4 px-6 text-center">Action</th>}
+                    {canManageAttendance && <th className="py-4 px-6 text-center">Action</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100">
                   {allHistoryRecords.length > 0 ? (
                     allHistoryRecords.map((rec) => {
-                      const punches = rec.punches || (rec.checkIn ? [{ in: rec.checkIn, out: rec.checkOut }] : []);
+                      const checkInVal = rec.checkIn ?? rec.check_in ?? '';
+                      const checkOutVal = rec.checkOut ?? rec.check_out ?? '';
+                      const punches = rec.punches || (checkInVal ? [{ in: checkInVal, out: checkOutVal }] : []);
 
                       return (
                         <tr key={rec.id} className="hover:bg-white/60 transition-colors">
@@ -956,8 +996,8 @@ export function AttendancePage() {
                           <td className="py-4 px-6">
                             <span className="font-semibold text-gray-600 bg-gray-100/50 px-2 py-0.5 rounded text-[11px]">{rec.staffRole}</span>
                           </td>
-                          <td className="py-4 px-6 text-center font-semibold text-gray-700">{rec.checkIn || '--:--'}</td>
-                          <td className="py-4 px-6 text-center font-semibold text-gray-700">{rec.checkOut || '--:--'}</td>
+                          <td className="py-4 px-6 text-center font-semibold text-gray-700">{checkInVal || '--:--'}</td>
+                          <td className="py-4 px-6 text-center font-semibold text-gray-700">{checkOutVal || '--:--'}</td>
                           <td className="py-4 px-6 text-center">
                             {punches.length > 0 ? (() => {
                               const displayPunch = punches.find((p: any) => !p.out) || punches[punches.length - 1];
@@ -1001,7 +1041,7 @@ export function AttendancePage() {
                               )}
                             </div>
                           </td>
-                          {isAdminOrManager && (
+                          {canManageAttendance && (
                             <td className="py-4 px-6 text-center">
                               <button
                                 onClick={() => handleOpenEditModal(rec, rec.staffId || rec.staff_id, rec.staffName)}
@@ -1018,7 +1058,7 @@ export function AttendancePage() {
                     })
                   ) : (
                     <tr>
-                      <td colSpan={7} className="py-12 text-center text-gray-500">
+                      <td colSpan={canManageAttendance ? 8 : 7} className="py-12 text-center text-gray-500">
                         <div className="flex flex-col items-center justify-center">
                           <Calendar className="w-12 h-12 text-gray-300 mb-4" />
                           <p>No historical attendance records found matching filters.</p>
@@ -1126,7 +1166,13 @@ export function AttendancePage() {
                       <input
                         type="time"
                         value={editingRecord.checkIn}
-                        onChange={(e) => setEditingRecord({ ...editingRecord, checkIn: e.target.value })}
+                        onChange={(e) => {
+                          const nextIn = e.target.value;
+                          const nextPunches = editingRecord.punches.length > 0
+                            ? editingRecord.punches.map((p, idx) => idx === 0 ? { ...p, in: nextIn } : p)
+                            : ((nextIn || editingRecord.checkOut) ? [{ in: nextIn, out: editingRecord.checkOut || '' }] : []);
+                          setEditingRecord({ ...editingRecord, checkIn: nextIn, punches: nextPunches });
+                        }}
                         className="w-full px-3 py-2 bg-white border border-gray-200 rounded-xl text-xs font-mono font-semibold focus:outline-none focus:ring-2 focus:ring-primary/40 text-gray-800 shadow-sm"
                       />
                     </div>
@@ -1137,7 +1183,13 @@ export function AttendancePage() {
                       <input
                         type="time"
                         value={editingRecord.checkOut}
-                        onChange={(e) => setEditingRecord({ ...editingRecord, checkOut: e.target.value })}
+                        onChange={(e) => {
+                          const nextOut = e.target.value;
+                          const nextPunches = editingRecord.punches.length > 0
+                            ? editingRecord.punches.map((p, idx) => idx === editingRecord.punches.length - 1 ? { ...p, out: nextOut } : p)
+                            : ((nextOut || editingRecord.checkIn) ? [{ in: editingRecord.checkIn || '', out: nextOut }] : []);
+                          setEditingRecord({ ...editingRecord, checkOut: nextOut, punches: nextPunches });
+                        }}
                         className="w-full px-3 py-2 bg-white border border-gray-200 rounded-xl text-xs font-mono font-semibold focus:outline-none focus:ring-2 focus:ring-primary/40 text-gray-800 shadow-sm"
                       />
                     </div>
