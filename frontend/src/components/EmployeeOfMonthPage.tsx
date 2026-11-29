@@ -29,6 +29,7 @@ export function EmployeeOfMonthPage() {
     staff, 
     currentUserRole, 
     currentUser, 
+    hasPermission,
     employeeEvaluations, 
     addOrUpdateEvaluation, 
     crownWinner, 
@@ -41,10 +42,34 @@ export function EmployeeOfMonthPage() {
 
   const isAdmin = currentUserRole === 'Admin';
   const isManager = currentUserRole === 'Manager';
-  const canEvaluate = isAdmin || isManager;
+  const canEvaluate = hasPermission(currentUserRole, 'Evaluate Employee of the Month');
 
-  // Month selector - Default to October 2026 (or current)
-  const currentMonthKey = '2026-10';
+  // Dynamic month selector anchored on current YYYY-MM + existing evaluation months
+  const currentMonthKey = useMemo(() => new Date().toISOString().slice(0, 7), []);
+  const availableMonths = useMemo(() => {
+    const monthSet = new Set<string>();
+    const now = new Date();
+    for (let i = 0; i < 12; i++) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      monthSet.add(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+    }
+    (employeeEvaluations || []).forEach((ev) => {
+      if (ev.month && /^\d{4}-\d{2}$/.test(ev.month)) {
+        monthSet.add(ev.month);
+      }
+    });
+    return Array.from(monthSet)
+      .sort((a, b) => b.localeCompare(a))
+      .map((key) => {
+        const [y, m] = key.split('-');
+        const dt = new Date(parseInt(y, 10), parseInt(m, 10) - 1, 1);
+        const label = isNaN(dt.getTime())
+          ? key
+          : dt.toLocaleString('en-US', { month: 'long', year: 'numeric' });
+        return { key, label };
+      });
+  }, [employeeEvaluations]);
+
   const [selectedMonth, setSelectedMonth] = useState<string>(currentMonthKey);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [departmentFilter, setDepartmentFilter] = useState<string>('all');
@@ -74,15 +99,6 @@ export function EmployeeOfMonthPage() {
 
   // Success toast state
   const [celebrationMessage, setCelebrationMessage] = useState<string | null>(null);
-
-  // Available months list
-  const availableMonths = [
-    { key: '2026-10', label: 'October 2026' },
-    { key: '2026-09', label: 'September 2026' },
-    { key: '2026-08', label: 'August 2026' },
-    { key: '2026-07', label: 'July 2026' },
-    { key: '2026-06', label: 'June 2026' },
-  ];
 
   // Eligible employees for evaluation (excluding Admin)
   const eligibleStaff = useMemo(() => {
@@ -141,7 +157,7 @@ export function EmployeeOfMonthPage() {
   }, [criteriaScores]);
 
   // Helper to run auto-calculation for a staff member
-  const runAutoCalculation = (staffIdToCalc: string) => {
+  const runAutoCalculation = (staffIdToCalc: string, preserveTeamwork = true) => {
     const targetStaff = staff.find((s: any) => s.id === staffIdToCalc);
     const staffName = targetStaff?.name || '';
     const result = autoCalculateMonthlyScores(
@@ -151,7 +167,7 @@ export function EmployeeOfMonthPage() {
       attendance,
       dailyProgressRecords,
       jobs,
-      criteriaScores,
+      preserveTeamwork ? criteriaScores : undefined,
       holidays
     );
     setCriteriaScores(result.scores);
@@ -159,10 +175,10 @@ export function EmployeeOfMonthPage() {
     return result;
   };
 
-  // Switch employee selection in modal
+  // Switch employee selection in modal (reset teamwork score so previous employee's score doesn't bleed over)
   const handleStaffSelectChange = (newStaffId: string) => {
     setSelectedStaffId(newStaffId);
-    runAutoCalculation(newStaffId);
+    runAutoCalculation(newStaffId, false);
   };
 
   // Open modal for new score

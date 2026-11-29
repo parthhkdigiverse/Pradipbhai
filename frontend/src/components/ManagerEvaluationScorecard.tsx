@@ -115,28 +115,39 @@ export function ManagerEvaluationScorecard({ setCurrentPage }: ManagerEvaluation
     const relevantJobs = mName 
       ? jobs.filter(j => j.createdBy && j.createdBy.toLowerCase().trim() === mName)
       : jobs;
-    const activeJobs = (relevantJobs.length > 0 ? relevantJobs : jobs).filter(j => j.status !== 'Completed' && j.status !== 'Done');
+    const activeJobs = relevantJobs.filter(j => j.status !== 'Completed' && j.status !== 'Done');
     const unassignedJobs = activeJobs.filter(j => !j.teamId && !j.assignedStaffId);
     const assignedJobs = activeJobs.filter(j => Boolean(j.teamId || j.assignedStaffId));
     const delegationRate = activeJobs.length > 0 
       ? Math.round((assignedJobs.length / activeJobs.length) * 100) 
-      : 100;
+      : (relevantJobs.length > 0 ? 100 : 0);
 
     // 2. On-Time Delivery SLA
-    const completedJobsWithDue = (relevantJobs.length > 0 ? relevantJobs : jobs).filter(j => (j.status === 'Completed' || j.status === 'Done') && j.dueDate);
+    const completedJobsWithDue = relevantJobs.filter(j => (j.status === 'Completed' || j.status === 'Done') && j.dueDate);
     let onTimeCount = 0;
     completedJobsWithDue.forEach(j => {
+      const isDelayed = Boolean(j.delayReason && !String(j.delayReason).startsWith('job-'));
+      if (isDelayed) return;
       const due = new Date(j.dueDate);
+      if (isNaN(due.getTime())) {
+        onTimeCount++;
+        return;
+      }
       due.setHours(23, 59, 59, 999);
-      const compDate = j.createdAt ? new Date(j.createdAt) : today;
-      if (compDate <= due) onTimeCount++;
+      const compRaw = (j as any).completedAt || (j as any).completed_at;
+      if (compRaw) {
+        const compDate = new Date(compRaw);
+        if (!isNaN(compDate.getTime()) && compDate <= due) onTimeCount++;
+      } else {
+        onTimeCount++;
+      }
     });
     const onTimeRate = completedJobsWithDue.length > 0 
       ? Math.round((onTimeCount / completedJobsWithDue.length) * 100) 
-      : 95;
+      : 0;
 
     // 3. Review Queue Responsiveness
-    const underReviewJobs = (relevantJobs.length > 0 ? relevantJobs : jobs).filter(j => j.status === 'Under Review');
+    const underReviewJobs = relevantJobs.filter(j => j.status === 'Under Review');
 
     // 4. Daily Progress Supervision
     const relevantReports = (dailyProgressRecords || []).filter((r: any) => {
@@ -145,7 +156,7 @@ export function ManagerEvaluationScorecard({ setCurrentPage }: ManagerEvaluation
       return vBy === mName || vBy.includes(mName);
     });
 
-    const totalReports = mName ? Math.max(1, relevantReports.length) : (dailyProgressRecords || []).length;
+    const totalReports = relevantReports.length;
     const verifiedReports = relevantReports.filter(
       (r: any) => (r.verificationStatus || r.verification_status) === 'Verified'
     ).length;
@@ -154,16 +165,16 @@ export function ManagerEvaluationScorecard({ setCurrentPage }: ManagerEvaluation
     ).length;
     const supervisionRate = totalReports > 0 
       ? Math.round((verifiedReports / totalReports) * 100) 
-      : 100;
+      : 0;
 
     // Calculate Average Manager Rating across staff
     const ratedReports = relevantReports.filter((r: any) => Number(r.rating) > 0);
     const avgTeamRating = ratedReports.length > 0
       ? (ratedReports.reduce((sum: number, r: any) => sum + Number(r.rating), 0) / ratedReports.length).toFixed(1)
-      : '4.5';
+      : 'N/A';
 
     // 5. Time Estimation Variance (Proficiency fit)
-    const jobsWithEstimates = (relevantJobs.length > 0 ? relevantJobs : jobs).filter(j => Number(j.estimatedTime) > 0 && Number(j.trackedTime) > 0);
+    const jobsWithEstimates = relevantJobs.filter(j => Number(j.estimatedTime) > 0 && Number(j.trackedTime) > 0);
     let totalEstimated = 0;
     let totalTracked = 0;
     jobsWithEstimates.forEach(j => {
@@ -519,7 +530,7 @@ export function ManagerEvaluationScorecard({ setCurrentPage }: ManagerEvaluation
 
         {/* Pillar 4: Daily Supervision */}
         <div 
-          onClick={() => setCurrentPage('dailyProgress')}
+          onClick={() => setCurrentPage('daily-progress')}
           className="bg-white/80 border border-gray-100 hover:border-teal-300 rounded-2xl p-4 flex flex-col justify-between transition-all duration-200 hover:-translate-y-1 hover:shadow-md cursor-pointer group"
         >
           <div className="flex items-center justify-between">

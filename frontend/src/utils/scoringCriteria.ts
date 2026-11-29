@@ -205,8 +205,8 @@ export function autoCalculateMonthlyScores(
   });
 
   staffMonthAtt.forEach((rec: any) => {
-    const status = (rec.status || 'Present').toLowerCase();
-    if (status === 'absent' || status === 'leave') return;
+    const status = (rec.status || '').trim().toLowerCase();
+    if (!status || status === 'absent' || status === 'leave' || status === 'holiday' || status === 'unmarked') return;
 
     let dayMinutes = 0;
     const punches = rec.punches || (rec.checkIn || rec.check_in ? [{ in: rec.checkIn || rec.check_in, out: rec.checkOut || rec.check_out }] : []);
@@ -224,12 +224,14 @@ export function autoCalculateMonthlyScores(
     }
 
     if (dayMinutes === 0) {
-      // Fallback based on status
+      // Fallback based on explicit worked status
       if (status === 'half day' || status === 'halfday') {
         dayMinutes = 240; // 4 hours
-      } else {
+      } else if (status === 'present') {
         // Standard full day: 480 min working (9h shift - 60 min break)
         dayMinutes = 480;
+      } else {
+        return;
       }
     }
 
@@ -244,31 +246,29 @@ export function autoCalculateMonthlyScores(
   const ptsPerMin = 20 / 540;
 
   // Number of calendar days and net working days in this month
-  const [yearStr, monthStr] = (monthKey || '2026-10').split('-');
-  const yNum = parseInt(yearStr, 10) || 2026;
-  const mNum = parseInt(monthStr, 10) || 10;
+  const [yearStr, monthStr] = (monthKey || new Date().toISOString().slice(0, 7)).split('-');
+  const yNum = parseInt(yearStr, 10) || new Date().getFullYear();
+  const mNum = parseInt(monthStr, 10) || (new Date().getMonth() + 1);
   const daysInMonth = new Date(yNum, mNum, 0).getDate();
   const netWorkingDaysInMonth = Math.max(1, daysInMonth - holidaysInMonth);
   // Standard studio benchmark is 24 working days, or net working days if fewer
   const benchmarkWorkingDays = Math.min(24, Math.max(16, netWorkingDaysInMonth));
   const targetBenchmark = benchmarkWorkingDays * 480 * ptsPerMin;
 
-  // If no attendance records found, provide a realistic baseline for active staff
-  if (staffMonthAtt.length === 0) {
-    presentDaysCount = benchmarkWorkingDays;
-    totalWorkingMinutes = benchmarkWorkingDays * 480;
-  }
-
   // Accumulated points = totalWorkingMinutes * 0.037037
   const accumulatedPoints = totalWorkingMinutes * ptsPerMin;
-  const calculatedAttScore = Math.min(20, Math.max(0, Math.round((accumulatedPoints / targetBenchmark) * 20 * 10) / 10));
+  const calculatedAttScore = presentDaysCount > 0
+    ? Math.min(20, Math.max(0, Math.round((accumulatedPoints / targetBenchmark) * 20 * 10) / 10))
+    : 0;
 
   const attendanceDetails = {
     score: Math.round(calculatedAttScore),
     workingDays: presentDaysCount,
     totalWorkingMinutes: Math.round(totalWorkingMinutes),
     accumulatedPoints: Math.round(accumulatedPoints * 10) / 10,
-    summary: `${presentDaysCount} days (${Math.round(totalWorkingMinutes / 60)} hrs / ${totalWorkingMinutes} mins) • ${accumulatedPoints.toFixed(1)}/${targetBenchmark.toFixed(1)} pts (${benchmarkWorkingDays}d benchmark • ${netWorkingDaysInMonth} working days, excl. ${holidaysInMonth} holidays & Sundays)`
+    summary: presentDaysCount > 0
+      ? `${presentDaysCount} days (${Math.round(totalWorkingMinutes / 60)} hrs / ${totalWorkingMinutes} mins) • ${accumulatedPoints.toFixed(1)}/${targetBenchmark.toFixed(1)} pts (${benchmarkWorkingDays}d benchmark • ${netWorkingDaysInMonth} working days, excl. ${holidaysInMonth} holidays & Sundays)`
+      : `No worked attendance recorded for ${monthKey} (${netWorkingDaysInMonth} working days, excl. ${holidaysInMonth} holidays)`
   };
 
   // ----------------------------------------------------
@@ -287,27 +287,35 @@ export function autoCalculateMonthlyScores(
     const rating = Number(r.rating) || 0;
     return rating > 0;
   });
+  const verifiedReports = staffMonthReports.filter((r: any) => {
+    const vStatus = (r.verificationStatus || r.verification_status || '').toLowerCase();
+    return vStatus === 'verified';
+  });
 
   let avgRating = 0;
   if (ratedReports.length > 0) {
     const sumRatings = ratedReports.reduce((acc: number, r: any) => acc + (Number(r.rating) || 0), 0);
     avgRating = sumRatings / ratedReports.length;
-  } else if (staffMonthReports.length > 0) {
-    avgRating = 4.0; // Default verified 4.0 if unrated
-  } else {
-    avgRating = 4.5; // Studio average default
+  } else if (verifiedReports.length > 0) {
+    avgRating = 4.0; // Default verified 4.0 if verified without star rating
   }
 
   // Sourced from daily progress report: (avgRating / 5) * 30
-  const calculatedDailyScore = Math.min(30, Math.max(0, Math.round(((avgRating / 5.0) * 30) * 10) / 10));
+  const calculatedDailyScore = avgRating > 0
+    ? Math.min(30, Math.max(0, Math.round(((avgRating / 5.0) * 30) * 10) / 10))
+    : 0;
 
   const dailyRatingDetails = {
     score: Math.round(calculatedDailyScore),
     averageRating: Math.round(avgRating * 10) / 10,
     totalReports: ratedReports.length > 0 ? ratedReports.length : staffMonthReports.length,
     summary: ratedReports.length > 0
-      ? `Avg ${avgRating.toFixed(1)} / 5.0★ across ${ratedReports.length} verified report(s)`
-      : `Default studio benchmark: ${avgRating.toFixed(1)} / 5.0★ (no reports logged)`
+      ? `Avg ${avgRating.toFixed(1)} / 5.0★ across ${ratedReports.length} rated report(s)`
+      : verifiedReports.length > 0
+        ? `Avg ${avgRating.toFixed(1)} / 5.0★ across ${verifiedReports.length} verified report(s) (unrated)`
+        : staffMonthReports.length > 0
+          ? `${staffMonthReports.length} report(s) logged — awaiting verification/rating`
+          : `No daily progress reports logged for ${monthKey}`
   };
 
   // ----------------------------------------------------
@@ -318,20 +326,20 @@ export function autoCalculateMonthlyScores(
     const assignedName = (job.assignedTo || job.assigned_to || '').trim().toLowerCase();
     const matchStaff = (assignedId && assignedId === staffId) || (normStaffName && assignedName === normStaffName);
     
-    // Check if job created or due in month
+    // Check if job created or due in month (avoid matching undated jobs across every month)
     const createdStr = job.createdAt || job.created_at || '';
     const dueStr = job.dueDate || job.due_date || '';
-    const matchMonth = createdStr.startsWith(monthKey) || dueStr.startsWith(monthKey) || !createdStr;
+    const matchMonth = createdStr.startsWith(monthKey) || dueStr.startsWith(monthKey);
     return matchStaff && matchMonth;
   });
 
-  let totalJobs = staffMonthJobs.length;
+  const totalJobs = staffMonthJobs.length;
   let onTimeJobs = 0;
 
   staffMonthJobs.forEach((job: any) => {
     const status = (job.status || '').toLowerCase();
     const isDone = status === 'completed' || status === 'done';
-    const isDelayed = Boolean(job.delayReason && !job.delayReason.startsWith('job-'));
+    const isDelayed = Boolean(job.delayReason && !String(job.delayReason).startsWith('job-'));
     
     if (isDone) {
       if (!isDelayed) {
@@ -345,34 +353,32 @@ export function autoCalculateMonthlyScores(
     }
   });
 
-  let completionRate = 0.9; // Default 90% if no jobs found
-  if (totalJobs > 0) {
-    completionRate = Math.min(1.0, onTimeJobs / totalJobs);
-  } else {
-    totalJobs = 10;
-    onTimeJobs = 9;
-    completionRate = 0.9;
-  }
+  const completionRate = totalJobs > 0 ? Math.min(1.0, onTimeJobs / totalJobs) : 0;
 
-  const calculatedTimingScore = Math.min(30, Math.max(0, Math.round(completionRate * 30 * 10) / 10));
+  const calculatedTimingScore = totalJobs > 0
+    ? Math.min(30, Math.max(0, Math.round(completionRate * 30 * 10) / 10))
+    : 0;
 
   const workTimingDetails = {
     score: Math.round(calculatedTimingScore),
     totalJobs,
     onTimeJobs: Math.round(onTimeJobs),
     completionRate: Math.round(completionRate * 100),
-    summary: staffMonthJobs.length > 0 
+    summary: totalJobs > 0 
       ? `${Math.round(onTimeJobs)} of ${totalJobs} jobs delivered on schedule (${Math.round(completionRate * 100)}% SLA)`
-      : `Default production SLA benchmark (${Math.round(completionRate * 100)}% on-time)`
+      : `No assigned jobs recorded for ${monthKey}`
   };
 
   // ----------------------------------------------------
   // 4. TEAMWORK, BEHAVIOR, DISCIPLINE & IMPROVEMENT (20 Marks)
   // ----------------------------------------------------
-  const existingTeamScore = currentScores?.['teamwork_behavior_discipline'] ?? 17;
+  const hasAnyActivity = presentDaysCount > 0 || staffMonthReports.length > 0 || totalJobs > 0;
+  const existingTeamScore = currentScores?.['teamwork_behavior_discipline'] ?? (hasAnyActivity ? 17 : 0);
   const teamworkDetails = {
     score: existingTeamScore,
-    summary: 'Manager / Leadership appraisal of attitude, cooperation & skill improvement'
+    summary: hasAnyActivity
+      ? 'Manager / Leadership appraisal of attitude, cooperation & skill improvement'
+      : 'No monthly activity logged (defaults to 0 until evaluated)'
   };
 
   return {
