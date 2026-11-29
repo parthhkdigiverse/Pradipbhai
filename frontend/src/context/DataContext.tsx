@@ -773,9 +773,13 @@ export function DataProvider({ children }: { children: ReactNode }) {
   }, [staff]);
 
   const currentUser = useMemo(() => {
+    const storedId = localStorage.getItem('userId') || '';
     const email = localStorage.getItem('userEmail') || 'admin@alphacreative.com';
     const storedName = localStorage.getItem('userName') || 'Staff Member';
-    const found = staff.find(s => s.email?.toLowerCase() === email.trim().toLowerCase());
+    const found = staff.find(s =>
+      (storedId && s.id === storedId) ||
+      (s.email && s.email.toLowerCase() === email.trim().toLowerCase())
+    );
     if (found) {
       return {
         id: found.id,
@@ -785,7 +789,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       };
     }
     return {
-      id: localStorage.getItem('userId') || 'emp-user',
+      id: storedId || 'emp-user',
       name: storedName,
       email,
       role: currentUserRole
@@ -1989,13 +1993,19 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const updateStaff = async (id: string, updateData: any) => {
     try {
       const data = await apiFetch(`${API_BASE_URL}/staff/${id}`, { method: 'PUT', body: JSON.stringify(updateData) });
+      const storedUserId = localStorage.getItem('userId');
+      if (data && (id === storedUserId || (data.id && data.id === storedUserId))) {
+        if (data.name) localStorage.setItem('userName', data.name);
+        if (data.email) localStorage.setItem('userEmail', data.email);
+      }
       setStaff(prev => {
         const next = prev.map(s => s.id === id ? data : s);
         saveCache('cache_staff', next);
         return next;
       });
       return data;
-    } catch {
+    } catch (err: any) {
+      if (err?.status >= 400) throw err;
       setStaff(prev => prev.map(s => s.id === id ? { ...s, ...updateData } : s));
     }
   };

@@ -21,6 +21,10 @@ def _serialize_staff(s: Staff, redact_sensitive: bool = False) -> dict:
             "role": s.role,
             "email": s.email,
             "phone": s.phone,
+            "department": getattr(s, "department", None),
+            "address": getattr(s, "address", None),
+            "avatarUrl": getattr(s, "avatar_url", None),
+            "avatar_url": getattr(s, "avatar_url", None),
             "status": s.status,
             "joinDate": s.join_date,
             "baseSalary": 0.0,
@@ -41,6 +45,10 @@ def _serialize_staff(s: Staff, redact_sensitive: bool = False) -> dict:
         "role": s.role,
         "email": s.email,
         "phone": s.phone,
+        "department": getattr(s, "department", None),
+        "address": getattr(s, "address", None),
+        "avatarUrl": getattr(s, "avatar_url", None),
+        "avatar_url": getattr(s, "avatar_url", None),
         "status": s.status,
         "joinDate": s.join_date,
         "baseSalary": s.base_salary,
@@ -106,6 +114,9 @@ async def create_staff(
         role=target_role,
         email=clean_email or None,
         phone=staff_in.phone,
+        department=staff_in.department,
+        address=staff_in.address,
+        avatar_url=staff_in.avatarUrl or staff_in.avatar_url,
         status=staff_in.status or "Active",
         join_date=staff_in.joinDate,
         base_salary=staff_in.baseSalary or 0.0,
@@ -123,27 +134,89 @@ async def create_staff(
     
     return _serialize_staff(staff_member)
 
+
+@router.put("/me", response_model=StaffOut)
+async def update_my_profile(
+    staff_in: StaffUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_user: Staff = Depends(get_current_user),
+):
+    result = await db.execute(select(Staff).where(Staff.id == current_user.id))
+    staff_member = result.scalar_one_or_none()
+    if not staff_member:
+        raise HTTPException(status_code=404, detail="Staff member not found")
+
+    update_data = staff_in.model_dump(exclude_unset=True)
+    allowed_self_fields = {"name", "email", "phone", "department", "address", "avatarUrl", "avatar_url"}
+    disallowed = set(update_data.keys()) - allowed_self_fields
+    if disallowed:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Cannot modify restricted fields via profile update: {', '.join(sorted(disallowed))}",
+        )
+
+    if "email" in update_data:
+        clean_email = (update_data["email"] or "").strip().lower()
+        if clean_email:
+            dup_res = await db.execute(
+                select(Staff).where(Staff.id != current_user.id, func.lower(func.trim(Staff.email)) == clean_email)
+            )
+            if dup_res.scalars().first():
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Another staff account with email '{clean_email}' already exists.",
+                )
+        update_data["email"] = clean_email or None
+    if "avatarUrl" in update_data:
+        staff_member.avatar_url = update_data.pop("avatarUrl")
+    if "avatar_url" in update_data:
+        staff_member.avatar_url = update_data.pop("avatar_url")
+
+    for field, val in update_data.items():
+        setattr(staff_member, field, val)
+
+    await db.commit()
+    await db.refresh(staff_member)
+    await invalidate_cache(CACHE_KEY)
+    return _serialize_staff(staff_member)
+
+
 @router.put("/{staff_id}", response_model=StaffOut)
 async def update_staff(
     staff_id: str,
     staff_in: StaffUpdate,
     db: AsyncSession = Depends(get_db),
-    current_user: Staff = Depends(require_permission("Create/Edit Staff"))
+    current_user: Staff = Depends(get_current_user)
 ):
+    can_manage_staff = is_admin_user(current_user) or await check_any_permission(
+        current_user, ("Create/Edit Staff",), db
+    )
+    is_self_update = staff_id == current_user.id
+    if not can_manage_staff and not is_self_update:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permission denied: Create/Edit Staff required")
+
     result = await db.execute(select(Staff).where(Staff.id == staff_id))
     staff_member = result.scalar_one_or_none()
     if not staff_member:
         raise HTTPException(status_code=404, detail="Staff member not found")
 
-    if (staff_member.role or "").strip().lower() == "admin" and not is_admin_user(current_user):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only Admins can modify Admin accounts")
-    if staff_in.role is not None and staff_in.role.strip().lower() == "admin" and not is_admin_user(current_user):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only Admins can assign Admin role")
-    if staff_in.permissions is not None and not is_admin_user(current_user):
-        if not await check_any_permission(current_user, ("Edit Permissions",), db):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only Admins or Edit Permissions holders can modify custom permissions")
-    
     update_data = staff_in.model_dump(exclude_unset=True)
+    if not can_manage_staff and is_self_update:
+        allowed_self_fields = {"name", "email", "phone", "department", "address", "avatarUrl", "avatar_url"}
+        disallowed = set(update_data.keys()) - allowed_self_fields
+        if disallowed:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Permission denied to modify: {', '.join(sorted(disallowed))}",
+            )
+    else:
+        if (staff_member.role or "").strip().lower() == "admin" and not is_admin_user(current_user):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only Admins can modify Admin accounts")
+        if staff_in.role is not None and staff_in.role.strip().lower() == "admin" and not is_admin_user(current_user):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only Admins can assign Admin role")
+        if staff_in.permissions is not None and not is_admin_user(current_user):
+            if not await check_any_permission(current_user, ("Edit Permissions",), db):
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only Admins or Edit Permissions holders can modify custom permissions")
     if "email" in update_data:
         clean_email = (update_data["email"] or "").strip().lower()
         if clean_email:
@@ -173,6 +246,10 @@ async def update_staff(
         staff_member.office_end_time = update_data.pop("officeEndTime")
     if "office_end_time" in update_data:
         staff_member.office_end_time = update_data.pop("office_end_time")
+    if "avatarUrl" in update_data:
+        staff_member.avatar_url = update_data.pop("avatarUrl")
+    if "avatar_url" in update_data:
+        staff_member.avatar_url = update_data.pop("avatar_url")
         
     for field, val in update_data.items():
         setattr(staff_member, field, val)

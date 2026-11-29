@@ -118,6 +118,12 @@ async def init_db():
                 sync_conn.execute(text("ALTER TABLE staff ADD COLUMN encrypted_password VARCHAR(500) NULL"))
             if "permissions" not in columns:
                 sync_conn.execute(text("ALTER TABLE staff ADD COLUMN permissions JSON NULL"))
+            if "department" not in columns:
+                sync_conn.execute(text("ALTER TABLE staff ADD COLUMN department VARCHAR(120) NULL"))
+            if "address" not in columns:
+                sync_conn.execute(text("ALTER TABLE staff ADD COLUMN address VARCHAR(500) NULL"))
+            if "avatar_url" not in columns:
+                sync_conn.execute(text("ALTER TABLE staff ADD COLUMN avatar_url TEXT NULL"))
         if "jobs" in inspector.get_table_names():
             columns = [c["name"] for c in inspector.get_columns("jobs")]
             needed_cols = [
