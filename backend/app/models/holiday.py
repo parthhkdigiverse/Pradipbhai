@@ -10,3 +10,10 @@ class Holiday(Base):
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     type: Mapped[str] = mapped_column(String(50), default="National") # National, Regional, Company
     created_at: Mapped[DateTime] = mapped_column(DateTime, server_default=func.now())
+
+
+class WorkingSunday(Base):
+    __tablename__ = "working_sundays"
+
+    date: Mapped[str] = mapped_column(String(50), primary_key=True)
+    created_at: Mapped[DateTime] = mapped_column(DateTime, server_default=func.now())

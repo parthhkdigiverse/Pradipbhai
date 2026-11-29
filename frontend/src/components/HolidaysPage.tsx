@@ -41,6 +41,9 @@ export function HolidaysPage() {
   const [showModal, setShowModal] = useState(false);
   const [form, setForm] = useState(emptyForm());
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [isRestoring, setIsRestoring] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const isSundayHoliday = (h: Holiday) => {
     const dateObj = new Date(h.date + 'T00:00:00');
@@ -81,19 +84,50 @@ export function HolidaysPage() {
   }, [filteredHolidays]);
 
   const handleAdd = async () => {
-    if (!form.date || !form.name.trim()) return;
-    await addHoliday({
-      date: form.date,
-      name: form.name.trim(),
-      type: form.type,
-    });
-    setForm(emptyForm());
-    setShowModal(false);
+    if (!form.date || !form.name.trim() || isSaving) return;
+    setActionError(null);
+    setIsSaving(true);
+    try {
+      await addHoliday({
+        date: form.date,
+        name: form.name.trim(),
+        type: form.type,
+      });
+      setForm(emptyForm());
+      setShowModal(false);
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to save holiday. Please try again.');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const handleDelete = async (id: string) => {
-    await deleteHoliday(id);
-    setDeleteConfirm(null);
+    if (isSaving) return;
+    setActionError(null);
+    setIsSaving(true);
+    try {
+      await deleteHoliday(id);
+      setDeleteConfirm(null);
+    } catch (err: any) {
+      setDeleteConfirm(null);
+      setActionError(err?.message || 'Failed to update holiday. Please try again.');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleRestoreSundays = async () => {
+    if (isRestoring) return;
+    setActionError(null);
+    setIsRestoring(true);
+    try {
+      await restoreAllSundays(selectedYear);
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to restore Sundays. Please try again.');
+    } finally {
+      setIsRestoring(false);
+    }
   };
 
   const deleteTarget = useMemo(() => {
@@ -105,6 +139,17 @@ export function HolidaysPage() {
   return (
     <div className="w-full relative">
       {/* Header */}
+      {actionError && (
+        <div className="mb-4 px-4 py-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-sm font-medium flex items-center justify-between gap-3">
+          <span>{actionError}</span>
+          <button
+            onClick={() => setActionError(null)}
+            className="text-rose-500 hover:text-rose-700 text-xs font-bold"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
         <div>
           <h1 className="text-3xl font-bold text-gray-800 drop-shadow-sm mb-1">Company Holidays & Sundays</h1>
@@ -126,12 +171,15 @@ export function HolidaysPage() {
 
           {canManageHolidays && deletedThisYear.length > 0 && (
             <button
-              onClick={() => restoreAllSundays(selectedYear)}
-              className="px-3.5 py-2 bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 shadow-sm"
+              onClick={handleRestoreSundays}
+              disabled={isRestoring}
+              className="px-3.5 py-2 bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 shadow-sm disabled:opacity-50"
               title="Restore all deleted Sundays for this year"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
-              Restore {deletedThisYear.length} Deleted Sunday{deletedThisYear.length > 1 ? 's' : ''}
+              <RotateCcw className={`w-3.5 h-3.5 ${isRestoring ? 'animate-spin' : ''}`} />
+              {isRestoring
+                ? 'Restoring...'
+                : `Restore ${deletedThisYear.length} Deleted Sunday${deletedThisYear.length > 1 ? 's' : ''}`}
             </button>
           )}
 
@@ -341,11 +389,11 @@ export function HolidaysPage() {
               </button>
               <button
                 onClick={handleAdd}
-                disabled={!form.date || !form.name.trim()}
+                disabled={!form.date || !form.name.trim() || isSaving}
                 className="px-5 py-2.5 bg-primary hover:bg-primary/90 text-white rounded-xl text-sm font-bold shadow-lg shadow-primary/20 hover:shadow-xl hover:shadow-primary/30 transition-all hover:-translate-y-0.5 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-2"
               >
                 <Plus className="w-4 h-4" />
-                Add Holiday
+                {isSaving ? 'Saving...' : 'Add Holiday'}
               </button>
             </div>
           </div>

@@ -299,7 +299,7 @@ interface DataContextType {
   addHoliday: (holidayData: any) => Promise<any>;
   deleteHoliday: (id: string) => Promise<void>;
   deletedSundayDates: string[];
-  restoreAllSundays: (year?: number) => void;
+  restoreAllSundays: (year?: number) => Promise<void>;
 
   leaveRequests: LeaveRequest[];
   setLeaveRequests: React.Dispatch<React.SetStateAction<LeaveRequest[]>>;
@@ -667,8 +667,9 @@ export function DataProvider({ children }: { children: ReactNode }) {
   };
 
   const mergeSundaysWithHolidays = (existing: Holiday[], deletedDates: string[] = []): Holiday[] => {
-    const existingDateMap = new Map((existing || []).map(h => [h.date, h]));
     const deletedSet = new Set(deletedDates || []);
+    const baseList = (existing || []).filter(h => !(h.id.startsWith('sun-') && deletedSet.has(h.date)));
+    const existingDateMap = new Map(baseList.map(h => [h.date, h]));
     const currentYr = new Date().getFullYear();
     const years = [currentYr - 1, currentYr, currentYr + 1, currentYr + 2];
 
@@ -683,8 +684,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
       });
     });
 
-    if (additions.length === 0) return existing || [];
-    return [...(existing || []), ...additions].sort((a, b) => a.date.localeCompare(b.date));
+    if (additions.length === 0) return baseList;
+    return [...baseList, ...additions].sort((a, b) => a.date.localeCompare(b.date));
   };
 
   const normalizeLead = (l: any) => {
@@ -1085,7 +1086,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
         return res.json();
       };
 
-      const [clientsRes, jobsRes, invoicesRes, payrollRes, progressRes, leadsRes, staffRes, attRes, holRes, leaveRes, leaveBalRes, workRes, venRes, permRes, prodRes, fdRes, projRes, eomRes, restrictionsRes, syncVerRes] = await Promise.allSettled([
+      const [clientsRes, jobsRes, invoicesRes, payrollRes, progressRes, leadsRes, staffRes, attRes, holRes, workingSunRes, leaveRes, leaveBalRes, workRes, venRes, permRes, prodRes, fdRes, projRes, eomRes, restrictionsRes, syncVerRes] = await Promise.allSettled([
         fetchWithAuth(`${API_BASE_URL}/clients`),
         fetchWithAuth(`${API_BASE_URL}/jobs`),
         fetchWithAuth(`${API_BASE_URL}/invoices`),
@@ -1095,6 +1096,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
         fetchWithAuth(`${API_BASE_URL}/staff`),
         fetchWithAuth(`${API_BASE_URL}/attendance`),
         fetchWithAuth(`${API_BASE_URL}/holidays`),
+        fetchWithAuth(`${API_BASE_URL}/holidays/working-sundays`),
         fetchWithAuth(`${API_BASE_URL}/leaves/requests`),
         fetchWithAuth(`${API_BASE_URL}/leaves/balances`),
         fetchWithAuth(`${API_BASE_URL}/worklogs`),
@@ -1170,11 +1172,24 @@ export function DataProvider({ children }: { children: ReactNode }) {
         setAttendance(normAtt);
         saveCache('cache_attendance', normAtt);
       }
+      const syncedDeletedSundays: string[] =
+        workingSunRes.status === 'fulfilled' && Array.isArray(workingSunRes.value)
+          ? workingSunRes.value
+          : loadCachedData('cache_deleted_sundays', []);
+      if (workingSunRes.status === 'fulfilled' && Array.isArray(workingSunRes.value)) {
+        setDeletedSundayDates(workingSunRes.value);
+        saveCache('cache_deleted_sundays', workingSunRes.value);
+      }
       if (holRes.status === 'fulfilled' && Array.isArray(holRes.value)) {
-        const deleted = loadCachedData('cache_deleted_sundays', []);
-        const merged = mergeSundaysWithHolidays(holRes.value, deleted);
+        const merged = mergeSundaysWithHolidays(holRes.value, syncedDeletedSundays);
         setHolidays(merged);
         saveCache('cache_holidays', merged);
+      } else if (workingSunRes.status === 'fulfilled' && Array.isArray(workingSunRes.value)) {
+        setHolidays(prev => {
+          const merged = mergeSundaysWithHolidays(prev, workingSunRes.value);
+          saveCache('cache_holidays', merged);
+          return merged;
+        });
       }
       if (prodRes.status === 'fulfilled' && Array.isArray(prodRes.value)) {
         const normProds = prodRes.value.map(normalizeProduct);
@@ -2338,43 +2353,60 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
   // Holidays API
   const addHoliday = async (holidayData: any) => {
-    if (deletedSundayDates.includes(holidayData.date)) {
-      const updatedDeleted = deletedSundayDates.filter(d => d !== holidayData.date);
+    const data = await apiFetch(`${API_BASE_URL}/holidays`, { method: 'POST', body: JSON.stringify(holidayData) });
+    if (deletedSundayDates.includes(data.date)) {
+      const updatedDeleted = deletedSundayDates.filter(d => d !== data.date);
       setDeletedSundayDates(updatedDeleted);
       saveCache('cache_deleted_sundays', updatedDeleted);
     }
-    try {
-      const data = await apiFetch(`${API_BASE_URL}/holidays`, { method: 'POST', body: JSON.stringify(holidayData) });
-      setHolidays(prev => [...prev.filter(h => h.id !== data.id && h.date !== data.date), data].sort((a, b) => a.date.localeCompare(b.date)));
-      return data;
-    } catch {
-      const newHol = { id: holidayData.id || `hol-${Date.now()}`, ...holidayData };
-      setHolidays(prev => [...prev.filter(h => h.id !== newHol.id && h.date !== newHol.date), newHol].sort((a, b) => a.date.localeCompare(b.date)));
-      return newHol;
-    }
+    setHolidays(prev => {
+      const next = [...prev.filter(h => h.id !== data.id && h.date !== data.date), data].sort((a, b) => a.date.localeCompare(b.date));
+      saveCache('cache_holidays', next);
+      return next;
+    });
+    return data;
   };
 
   const deleteHoliday = async (id: string) => {
     const target = holidays.find(h => h.id === id);
+    const isAutoSunday = id.startsWith('sun-');
+    if (!isAutoSunday) {
+      await apiFetch(`${API_BASE_URL}/holidays/${id}`, { method: 'DELETE' });
+    }
     if (target) {
       const dateObj = new Date(target.date + 'T00:00:00');
-      const isSunday = dateObj.getDay() === 0 || target.id.startsWith('sun-') || target.name.toLowerCase().includes('sunday');
-      if (isSunday) {
-        const updatedDeleted = Array.from(new Set([...deletedSundayDates, target.date]));
-        setDeletedSundayDates(updatedDeleted);
-        saveCache('cache_deleted_sundays', updatedDeleted);
+      const isCalendarSunday = dateObj.getDay() === 0;
+      if (isCalendarSunday) {
+        const updatedDeleted = await apiFetch(`${API_BASE_URL}/holidays/working-sundays`, {
+          method: 'POST',
+          body: JSON.stringify({ date: target.date }),
+        });
+        if (Array.isArray(updatedDeleted)) {
+          setDeletedSundayDates(updatedDeleted);
+          saveCache('cache_deleted_sundays', updatedDeleted);
+        }
       }
     }
-    try { await apiFetch(`${API_BASE_URL}/holidays/${id}`, { method: 'DELETE' }); } catch {}
-    setHolidays(prev => prev.filter(h => h.id !== id));
+    setHolidays(prev => {
+      const next = prev.filter(h => h.id !== id);
+      saveCache('cache_holidays', next);
+      return next;
+    });
   };
 
-  const restoreAllSundays = (year?: number) => {
-    const yrStr = year ? String(year) : '';
-    const updated = yrStr ? deletedSundayDates.filter(d => !d.startsWith(yrStr)) : [];
-    setDeletedSundayDates(updated);
-    saveCache('cache_deleted_sundays', updated);
-    setHolidays(prev => mergeSundaysWithHolidays(prev, updated));
+  const restoreAllSundays = async (year?: number) => {
+    const query = year ? `?year=${encodeURIComponent(String(year))}` : '';
+    const updated = await apiFetch(`${API_BASE_URL}/holidays/working-sundays${query}`, { method: 'DELETE' });
+    const nextDeleted = Array.isArray(updated)
+      ? updated
+      : (year ? deletedSundayDates.filter(d => !d.startsWith(String(year))) : []);
+    setDeletedSundayDates(nextDeleted);
+    saveCache('cache_deleted_sundays', nextDeleted);
+    setHolidays(prev => {
+      const next = mergeSundaysWithHolidays(prev, nextDeleted);
+      saveCache('cache_holidays', next);
+      return next;
+    });
   };
 
   // WorkLogs API

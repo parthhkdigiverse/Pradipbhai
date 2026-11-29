@@ -8,7 +8,7 @@ from app.database import get_db
 from app.models.leave import LeaveRequest, LeaveBalance
 from app.models.attendance import Attendance
 from app.models.staff import Staff
-from app.models.holiday import Holiday
+from app.models.holiday import Holiday, WorkingSunday
 from app.cache import invalidate_cache
 from app.api.deps import get_current_user, require_permission, check_any_permission, is_admin_user, is_admin_or_manager
 from app.schemas.leave import (
@@ -41,26 +41,46 @@ def _expand_leave_dates(from_date: str, to_date: str | None) -> List[str]:
     return out
 
 
+def _is_non_working_day(
+    date_str: str,
+    holiday_dates: set[str],
+    working_sunday_dates: set[str],
+) -> bool:
+    """Return True for company holidays and Sundays unless overridden as a working Sunday."""
+    norm = date_str[:10]
+    if date_str in holiday_dates or norm in holiday_dates:
+        return True
+    try:
+        parsed = date.fromisoformat(norm)
+        if parsed.weekday() == 6 and norm not in working_sunday_dates:
+            return True
+    except ValueError:
+        pass
+    return False
+
+
 def _leave_month_weights(
     from_date: str,
     to_date: str | None,
     days: float | None,
     is_half_day: bool | None,
     holiday_dates: set[str],
+    working_sunday_dates: set[str] | None = None,
 ) -> Dict[str, float]:
-    """Allocate leave days across YYYY-MM buckets, excluding company holidays."""
+    """Allocate leave days across YYYY-MM buckets, excluding company holidays and weekly-off Sundays."""
     dates = _expand_leave_dates(from_date, to_date)
     if not dates:
         return {}
+    working_sundays = working_sunday_dates or set()
     half = bool(is_half_day) or (days is not None and float(days) == 0.5)
     weights: Dict[str, float] = {}
     if half:
         d0 = dates[0]
-        if d0 not in holiday_dates:
+        if not _is_non_working_day(d0, holiday_dates, working_sundays):
             weights[d0[:7]] = weights.get(d0[:7], 0.0) + 0.5
         return weights
     for d in dates:
-        if d not in holiday_dates:
+        if not _is_non_working_day(d, holiday_dates, working_sundays):
             mo = d[:7]
             weights[mo] = weights.get(mo, 0.0) + 1.0
     return weights
@@ -119,6 +139,8 @@ async def create_leave_request(
     if req_type == "Earned":
         hol_res = await db.execute(select(Holiday.date))
         holiday_dates = {row[0] for row in hol_res.all() if row[0]}
+        ws_res = await db.execute(select(WorkingSunday.date))
+        working_sunday_dates = {row[0] for row in ws_res.all() if row[0]}
 
         bal_res = await db.execute(select(LeaveBalance).where(LeaveBalance.staff_id == effective_staff_id))
         bal = bal_res.scalar_one_or_none()
@@ -126,7 +148,12 @@ async def create_leave_request(
         monthly_quota = earned_quota / 12.0
 
         req_weights = _leave_month_weights(
-            req_in.from_date, req_in.to_date, req_in.days, req_in.is_half_day, holiday_dates
+            req_in.from_date,
+            req_in.to_date,
+            req_in.days,
+            req_in.is_half_day,
+            holiday_dates,
+            working_sunday_dates,
         )
 
         existing_earned = await db.execute(
@@ -139,7 +166,14 @@ async def create_leave_request(
         existing_list = existing_earned.scalars().all()
         used_by_month: Dict[str, float] = {}
         for r in existing_list:
-            w = _leave_month_weights(r.from_date, r.to_date, r.days, r.is_half_day, holiday_dates)
+            w = _leave_month_weights(
+                r.from_date,
+                r.to_date,
+                r.days,
+                r.is_half_day,
+                holiday_dates,
+                working_sunday_dates,
+            )
             for mo, amt in w.items():
                 used_by_month[mo] = used_by_month.get(mo, 0.0) + amt
 

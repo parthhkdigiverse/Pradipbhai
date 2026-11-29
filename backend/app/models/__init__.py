@@ -9,7 +9,7 @@ from app.models.lead import Lead
 from app.models.staff import Staff
 from app.models.vendor import Vendor
 from app.models.attendance import Attendance
-from app.models.holiday import Holiday
+from app.models.holiday import Holiday, WorkingSunday
 from app.models.leave import LeaveRequest, LeaveBalance
 from app.models.worklog import WorkLog
 
@@ -32,6 +32,7 @@ __all__ = [
     "Vendor",
     "Attendance",
     "Holiday",
+    "WorkingSunday",
     "LeaveRequest",
     "LeaveBalance",
     "WorkLog",
