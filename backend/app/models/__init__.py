@@ -17,6 +17,7 @@ from app.models.permission import RolePermission
 from app.models.restriction import AccessRestriction
 from app.models.field_duty import FieldDuty
 from app.models.employee_of_month import EmployeeEvaluation
+from app.models.setting import SystemSetting
 
 __all__ = [
     "Client",
@@ -36,5 +37,7 @@ __all__ = [
     "WorkLog",
     "RolePermission",
     "AccessRestriction",
-    "EmployeeEvaluation"
+    "FieldDuty",
+    "EmployeeEvaluation",
+    "SystemSetting",
 ]

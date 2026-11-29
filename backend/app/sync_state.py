@@ -24,6 +24,7 @@ _SYNC_STATE: Dict[str, Any] = {
         "restrictions": 1,
         "field-duties": 1,
         "employee-of-month": 1,
+        "settings": 1,
     }
 }
 

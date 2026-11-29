@@ -77,20 +77,29 @@ export function SettingsPage() {
           <div className="space-y-6 mt-auto">
             <div className="flex items-center justify-between p-3 border border-gray-200/50 rounded-xl bg-white/40 shadow-sm">
               <span className="text-sm font-bold text-gray-800">Enable Gradient Theme</span>
-              <div className={`w-12 h-7 rounded-full transition-colors relative cursor-pointer ${isGradient ? 'bg-primary' : 'bg-gray-300'}`} onClick={() => setIsGradient(!isGradient)}>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={isGradient}
+                aria-label="Enable Gradient Theme"
+                disabled={!canChangeSettings}
+                onClick={() => canChangeSettings && setIsGradient(!isGradient)}
+                className={`w-12 h-7 rounded-full transition-colors relative ${isGradient ? 'bg-primary' : 'bg-gray-300'} ${!canChangeSettings ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
+              >
                 <div className={`absolute top-1 left-1 w-5 h-5 rounded-full bg-white transition-transform ${isGradient ? 'translate-x-5' : ''}`} />
-              </div>
+              </button>
             </div>
 
             <div className="flex flex-col gap-4 p-4 border border-gray-200/50 rounded-2xl bg-white/40 shadow-sm">
               {!isGradient ? (
                 <div className="flex items-center gap-4">
-                  <div className="relative w-12 h-12 rounded-xl overflow-hidden border-2 border-white shadow-sm shrink-0">
+                  <div className={`relative w-12 h-12 rounded-xl overflow-hidden border-2 border-white shadow-sm shrink-0 ${!canChangeSettings ? 'opacity-50' : ''}`}>
                     <input
                       type="color"
+                      disabled={!canChangeSettings}
                       value={color}
                       onChange={(e) => setColor(e.target.value)}
-                      className="absolute inset-[-10px] w-20 h-20 cursor-pointer"
+                      className={`absolute inset-[-10px] w-20 h-20 ${!canChangeSettings ? 'cursor-not-allowed' : 'cursor-pointer'}`}
                     />
                   </div>
                   <div className="flex-1 min-w-0">
@@ -105,9 +114,10 @@ export function SettingsPage() {
                       const allColors = [color, ...gradientColors];
                       return (
                         <div key={idx} className="flex items-center gap-4 p-2 rounded-xl border border-transparent hover:border-gray-200 transition-colors">
-                          <div className="relative w-10 h-10 rounded-xl overflow-hidden border-2 border-white shadow-sm shrink-0">
+                          <div className={`relative w-10 h-10 rounded-xl overflow-hidden border-2 border-white shadow-sm shrink-0 ${!canChangeSettings ? 'opacity-50' : ''}`}>
                             <input
                               type="color"
+                              disabled={!canChangeSettings}
                               value={colorItem}
                               onChange={(e) => {
                                 const newColors = [...allColors];
@@ -115,14 +125,14 @@ export function SettingsPage() {
                                 setColor(newColors[0] || color);
                                 setGradientColors(newColors.slice(1));
                               }}
-                              className="absolute inset-[-10px] w-16 h-16 cursor-pointer"
+                              className={`absolute inset-[-10px] w-16 h-16 ${!canChangeSettings ? 'cursor-not-allowed' : 'cursor-pointer'}`}
                             />
                           </div>
                           <div className="flex-1 min-w-0">
                             <div className="text-sm font-bold text-gray-800">{idx === 0 ? "Start Color" : `Color ${idx + 1}`}</div>
                             <div className="text-xs text-gray-500 uppercase">{colorItem}</div>
                           </div>
-                          {allColors.length > 2 && (
+                          {allColors.length > 2 && canChangeSettings && (
                             <button
                               type="button"
                               onClick={() => {
@@ -138,7 +148,7 @@ export function SettingsPage() {
                         </div>
                       );
                     })}
-                    {gradientColors.length < 5 && (
+                    {gradientColors.length < 5 && canChangeSettings && (
                       <button
                         type="button"
                         onClick={() => setGradientColors([...gradientColors, "#0284c7"])}
@@ -152,9 +162,10 @@ export function SettingsPage() {
                     <div>
                       <label className="block text-[10px] font-bold text-gray-500 uppercase mb-1">Type</label>
                       <select 
+                        disabled={!canChangeSettings}
                         value={gradientType}
                         onChange={(e) => setGradientType(e.target.value as "linear" | "radial")}
-                        className="w-full appearance-none bg-white/70 border border-gray-200 text-gray-800 text-xs rounded-xl px-2 py-2 focus:outline-none focus:ring-2 focus:ring-primary/50"
+                        className="w-full appearance-none bg-white/70 border border-gray-200 text-gray-800 text-xs rounded-xl px-2 py-2 focus:outline-none focus:ring-2 focus:ring-primary/50 disabled:opacity-60 disabled:cursor-not-allowed"
                       >
                         <option value="linear">Linear</option>
                         <option value="radial">Radial</option>
@@ -164,9 +175,10 @@ export function SettingsPage() {
                       <div>
                         <label className="block text-[10px] font-bold text-gray-500 uppercase mb-1">Direction</label>
                         <select 
+                          disabled={!canChangeSettings}
                           value={gradientDirection}
                           onChange={(e) => setGradientDirection(e.target.value)}
-                          className="w-full appearance-none bg-white/70 border border-gray-200 text-gray-800 text-xs rounded-xl px-2 py-2 focus:outline-none focus:ring-2 focus:ring-primary/50"
+                          className="w-full appearance-none bg-white/70 border border-gray-200 text-gray-800 text-xs rounded-xl px-2 py-2 focus:outline-none focus:ring-2 focus:ring-primary/50 disabled:opacity-60 disabled:cursor-not-allowed"
                         >
                           <option value="to right">Right</option>
                           <option value="to left">Left</option>
@@ -209,9 +221,10 @@ export function SettingsPage() {
               </label>
               <div className="relative">
                 <select
+                  disabled={!canChangeSettings}
                   value={dateFormat}
                   onChange={(e) => setDateFormat(e.target.value as DateFormat)}
-                  className="w-full appearance-none bg-white/70 border border-gray-200 text-gray-800 text-sm rounded-xl px-4 py-3 pr-10 focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all shadow-sm"
+                  className="w-full appearance-none bg-white/70 border border-gray-200 text-gray-800 text-sm rounded-xl px-4 py-3 pr-10 focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all shadow-sm disabled:opacity-60 disabled:cursor-not-allowed"
                 >
                   {formatOptions.map((option) => (
                     <option key={option.value} value={option.value}>
@@ -233,9 +246,10 @@ export function SettingsPage() {
               </label>
               <div className="relative">
                 <select
+                  disabled={!canChangeSettings}
                   value={timeFormat}
                   onChange={(e) => setTimeFormat(e.target.value as TimeFormat)}
-                  className="w-full appearance-none bg-white/70 border border-gray-200 text-gray-800 text-sm rounded-xl px-4 py-3 pr-10 focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all shadow-sm"
+                  className="w-full appearance-none bg-white/70 border border-gray-200 text-gray-800 text-sm rounded-xl px-4 py-3 pr-10 focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all shadow-sm disabled:opacity-60 disabled:cursor-not-allowed"
                 >
                   <option value="12h">12-hour (1:00 PM)</option>
                   <option value="24h">24-hour (13:00)</option>
@@ -264,10 +278,11 @@ export function SettingsPage() {
           <div className="space-y-6">
             <div>
               <div className="flex items-center justify-between w-full">
-                <label className="flex items-center gap-3 cursor-pointer">
+                <label className={`flex items-center gap-3 ${canChangeSettings ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'}`}>
                   <div className="relative">
                     <input 
                       type="checkbox" 
+                      disabled={!canChangeSettings}
                       className="sr-only" 
                       checked={overtimeAlerts}
                       onChange={(e) => setOvertimeAlerts(e.target.checked)}
@@ -283,9 +298,12 @@ export function SettingsPage() {
                   <div className="flex items-center gap-2">
                     <input 
                       type="number" 
+                      min="1"
+                      max="168"
+                      disabled={!canChangeSettings}
                       value={overtimeHoursLimit}
-                      onChange={(e) => setOvertimeHoursLimit(Number(e.target.value))}
-                      className="w-16 px-2 py-1 text-sm border border-gray-200 rounded focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                      onChange={(e) => setOvertimeHoursLimit(Math.min(168, Math.max(1, parseInt(e.target.value, 10) || 1)))}
+                      className="w-16 px-2 py-1 text-sm border border-gray-200 rounded focus:outline-none focus:ring-1 focus:ring-indigo-500 disabled:opacity-60 disabled:cursor-not-allowed"
                     />
                     <span className="text-xs text-gray-500 font-medium">hrs</span>
                   </div>
@@ -298,10 +316,11 @@ export function SettingsPage() {
 
             <div>
               <div className="flex items-center justify-between w-full">
-                <label className="flex items-center gap-3 cursor-pointer">
+                <label className={`flex items-center gap-3 ${canChangeSettings ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'}`}>
                   <div className="relative">
                     <input 
                       type="checkbox" 
+                      disabled={!canChangeSettings}
                       className="sr-only" 
                       checked={autoPunchOut}
                       onChange={(e) => setAutoPunchOut(e.target.checked)}
@@ -317,9 +336,12 @@ export function SettingsPage() {
                   <div className="flex items-center gap-2">
                     <input 
                       type="number" 
+                      min="1"
+                      max="24"
+                      disabled={!canChangeSettings}
                       value={autoPunchOutHoursLimit}
-                      onChange={(e) => setAutoPunchOutHoursLimit(Number(e.target.value))}
-                      className="w-16 px-2 py-1 text-sm border border-gray-200 rounded focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                      onChange={(e) => setAutoPunchOutHoursLimit(Math.min(24, Math.max(1, parseInt(e.target.value, 10) || 1)))}
+                      className="w-16 px-2 py-1 text-sm border border-gray-200 rounded focus:outline-none focus:ring-1 focus:ring-indigo-500 disabled:opacity-60 disabled:cursor-not-allowed"
                     />
                     <span className="text-xs text-gray-500 font-medium">hrs</span>
                   </div>
@@ -341,10 +363,11 @@ export function SettingsPage() {
 
           <div className="space-y-5">
             <div className="flex items-center justify-between w-full">
-              <label className="flex items-center gap-3 cursor-pointer">
+              <label className={`flex items-center gap-3 ${canChangeSettings ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'}`}>
                 <div className="relative">
                   <input 
                     type="checkbox" 
+                    disabled={!canChangeSettings}
                     className="sr-only" 
                     checked={enableLatePenalty}
                     onChange={(e) => setEnableLatePenalty(e.target.checked)}
@@ -367,9 +390,10 @@ export function SettingsPage() {
                     </label>
                     <input 
                       type="time" 
+                      disabled={!canChangeSettings}
                       value={officeStartTime}
                       onChange={(e) => setOfficeStartTime(e.target.value)}
-                      className="w-full px-3 py-2 text-sm border border-gray-200 rounded-xl bg-white font-bold text-gray-800 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+                      className="w-full px-3 py-2 text-sm border border-gray-200 rounded-xl bg-white font-bold text-gray-800 focus:outline-none focus:ring-2 focus:ring-amber-500/50 disabled:opacity-60 disabled:cursor-not-allowed"
                     />
                   </div>
                   <div>
@@ -380,9 +404,10 @@ export function SettingsPage() {
                       type="number" 
                       min="0"
                       max="120"
+                      disabled={!canChangeSettings}
                       value={lateBufferMinutes}
-                      onChange={(e) => setLateBufferMinutes(Math.max(0, Number(e.target.value)))}
-                      className="w-full px-3 py-2 text-sm border border-gray-200 rounded-xl bg-white font-bold text-gray-800 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+                      onChange={(e) => setLateBufferMinutes(Math.min(120, Math.max(0, parseInt(e.target.value, 10) || 0)))}
+                      className="w-full px-3 py-2 text-sm border border-gray-200 rounded-xl bg-white font-bold text-gray-800 focus:outline-none focus:ring-2 focus:ring-amber-500/50 disabled:opacity-60 disabled:cursor-not-allowed"
                     />
                   </div>
                 </div>
@@ -392,9 +417,10 @@ export function SettingsPage() {
                     Late Action / Penalty Type
                   </label>
                   <select
+                    disabled={!canChangeSettings}
                     value={latePenaltyAction}
                     onChange={(e) => setLatePenaltyAction(e.target.value as any)}
-                    className="w-full px-3 py-2 text-sm border border-gray-200 rounded-xl bg-white font-semibold text-gray-800 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+                    className="w-full px-3 py-2 text-sm border border-gray-200 rounded-xl bg-white font-semibold text-gray-800 focus:outline-none focus:ring-2 focus:ring-amber-500/50 disabled:opacity-60 disabled:cursor-not-allowed"
                   >
                     <option value="warning">⚠️ Warning Alert Only</option>
                     <option value="deduction">💰 Financial Deduction (₹)</option>
@@ -410,9 +436,10 @@ export function SettingsPage() {
                     <input 
                       type="number" 
                       min="0"
+                      disabled={!canChangeSettings}
                       value={latePenaltyAmount}
-                      onChange={(e) => setLatePenaltyAmount(Math.max(0, Number(e.target.value)))}
-                      className="w-full px-3 py-2 text-sm border border-gray-200 rounded-xl bg-white font-bold text-gray-800 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+                      onChange={(e) => setLatePenaltyAmount(Math.max(0, parseFloat(e.target.value) || 0))}
+                      className="w-full px-3 py-2 text-sm border border-gray-200 rounded-xl bg-white font-bold text-gray-800 focus:outline-none focus:ring-2 focus:ring-amber-500/50 disabled:opacity-60 disabled:cursor-not-allowed"
                     />
                   </div>
                 )}
@@ -433,10 +460,11 @@ export function SettingsPage() {
           </div>
 
           <div>
-            <label className="flex items-center gap-3 cursor-pointer">
+            <label className={`flex items-center gap-3 ${canChangeSettings ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'}`}>
               <div className="relative">
                 <input 
                   type="checkbox" 
+                  disabled={!canChangeSettings}
                   className="sr-only" 
                   checked={autoConvertLeads}
                   onChange={(e) => setAutoConvertLeads(e.target.checked)}
@@ -467,13 +495,16 @@ export function SettingsPage() {
               <div key={duty.id} className="flex flex-col gap-2 p-2.5 bg-gray-50 rounded-xl border border-gray-100">
                 <div className="flex items-center justify-between">
                   <span className="text-sm font-semibold text-gray-700 truncate mr-2" title={duty.name}>{duty.name}</span>
-                  <button onClick={() => deleteFieldDuty(duty.id)} className="text-red-400 hover:text-red-600 transition-colors shrink-0">
-                    <X className="w-4 h-4" />
-                  </button>
+                  {canChangeSettings && (
+                    <button onClick={() => deleteFieldDuty(duty.id)} className="text-red-400 hover:text-red-600 transition-colors shrink-0">
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
                 </div>
-                <label className="flex items-center gap-2 cursor-pointer mt-1">
+                <label className={`flex items-center gap-2 mt-1 ${canChangeSettings ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'}`}>
                   <input 
                     type="checkbox" 
+                    disabled={!canChangeSettings}
                     checked={duty.auto_logout !== false}
                     onChange={(e) => updateFieldDuty(duty.id, { name: duty.name, auto_logout: e.target.checked })} 
                     className="w-3.5 h-3.5 text-primary rounded border-gray-300"
@@ -486,40 +517,42 @@ export function SettingsPage() {
               <p className="text-xs text-gray-500 text-center py-2">No duties found</p>
             )}
           </div>
-          <div className="mt-4 pt-4 border-t border-gray-100 flex flex-col gap-2">
-            <div className="flex gap-2">
-              <input 
-                type="text" 
-                placeholder="e.g. 📦 Courier Drop-off" 
-                className="flex-1 px-3 py-2 text-sm border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-primary/50"
-                id="new-duty-input"
-              />
-              <button 
-                onClick={() => {
-                  const input = document.getElementById('new-duty-input') as HTMLInputElement;
-                  const checkbox = document.getElementById('new-duty-autologout') as HTMLInputElement;
-                  const val = input.value.trim();
-                  if (val) {
-                    addFieldDuty({ name: val, id: `fd-${Date.now()}`, auto_logout: checkbox.checked });
-                    input.value = '';
-                    checkbox.checked = true;
-                  }
-                }}
-                className="px-4 py-2 bg-primary text-white rounded-xl text-sm font-bold shadow-md hover:bg-primary/90 transition-colors"
-              >
-                Add
-              </button>
+          {canChangeSettings && (
+            <div className="mt-4 pt-4 border-t border-gray-100 flex flex-col gap-2">
+              <div className="flex gap-2">
+                <input 
+                  type="text" 
+                  placeholder="e.g. 📦 Courier Drop-off" 
+                  className="flex-1 px-3 py-2 text-sm border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-primary/50"
+                  id="new-duty-input"
+                />
+                <button 
+                  onClick={() => {
+                    const input = document.getElementById('new-duty-input') as HTMLInputElement;
+                    const checkbox = document.getElementById('new-duty-autologout') as HTMLInputElement;
+                    const val = input.value.trim();
+                    if (val) {
+                      addFieldDuty({ name: val, id: `fd-${Date.now()}`, auto_logout: checkbox.checked });
+                      input.value = '';
+                      checkbox.checked = true;
+                    }
+                  }}
+                  className="px-4 py-2 bg-primary text-white rounded-xl text-sm font-bold shadow-md hover:bg-primary/90 transition-colors"
+                >
+                  Add
+                </button>
+              </div>
+              <label className="flex items-center gap-2 cursor-pointer px-1">
+                <input 
+                  type="checkbox" 
+                  defaultChecked={true}
+                  id="new-duty-autologout"
+                  className="w-4 h-4 text-primary rounded border-gray-300"
+                />
+                <span className="text-xs font-semibold text-gray-700">Auto Logout at End Time</span>
+              </label>
             </div>
-            <label className="flex items-center gap-2 cursor-pointer px-1">
-              <input 
-                type="checkbox" 
-                defaultChecked={true}
-                id="new-duty-autologout"
-                className="w-4 h-4 text-primary rounded border-gray-300"
-              />
-              <span className="text-xs font-semibold text-gray-700">Auto Logout at End Time</span>
-            </label>
-          </div>
+          )}
         </div>
 
         
@@ -547,10 +580,11 @@ export function SettingsPage() {
           <div className="space-y-6">
             <div>
               <div className="flex items-center justify-between w-full">
-                <label className="flex items-center gap-3 cursor-pointer">
+                <label className={`flex items-center gap-3 ${canChangeSettings ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'}`}>
                   <div className="relative">
                     <input 
                       type="checkbox" 
+                      disabled={!canChangeSettings}
                       className="sr-only" 
                       checked={inactivityTimeoutEnabled}
                       onChange={(e) => setInactivityTimeoutEnabled(e.target.checked)}
@@ -569,9 +603,10 @@ export function SettingsPage() {
                       type="number" 
                       min="1"
                       max="180"
+                      disabled={!canChangeSettings}
                       value={inactivityTimeoutMinutes}
-                      onChange={(e) => setInactivityTimeoutMinutes(Math.max(1, Number(e.target.value)))}
-                      className="w-16 px-2.5 py-1 text-sm border border-gray-200 rounded-lg font-bold text-gray-800 focus:outline-none focus:ring-2 focus:ring-primary/50 text-center"
+                      onChange={(e) => setInactivityTimeoutMinutes(Math.min(180, Math.max(1, parseInt(e.target.value, 10) || 1)))}
+                      className="w-16 px-2.5 py-1 text-sm border border-gray-200 rounded-lg font-bold text-gray-800 focus:outline-none focus:ring-2 focus:ring-primary/50 text-center disabled:opacity-60 disabled:cursor-not-allowed"
                     />
                     <span className="text-xs text-gray-500 font-semibold">min</span>
                   </div>

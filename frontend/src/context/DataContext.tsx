@@ -1219,6 +1219,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       if (syncVerRes.status === 'fulfilled' && syncVerRes.value?.version) {
         currentSyncVersionRef.current = Number(syncVerRes.value.version) || 0;
       }
+      window.dispatchEvent(new Event('app_data_refreshed'));
     } catch (err) {
       console.warn("FastAPI Backend connecting...", err);
     } finally {
