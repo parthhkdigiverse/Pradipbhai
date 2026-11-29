@@ -422,17 +422,19 @@ export function Header({
       const checkOutStr = new Date(endTime).toTimeString().slice(0, 5);
       const checkInStr = punchInTime ? new Date(punchInTime).toTimeString().slice(0, 5) : checkOutStr;
 
-      await addWorkLog({
-        staff_id: loggedStaffId,
-        staff_name: loggedStaffName,
-        job_id: finalJobId,
-        job_title: finalJobTitle,
-        date: todayStr,
-        start_time: sessionStartTime,
-        end_time: endTime,
-        duration: sessionDuration,
-        hours: sessionDuration / 3600
-      });
+      if (sessionDuration > 0 && finalJobId !== 'N/A') {
+        await addWorkLog({
+          staff_id: loggedStaffId,
+          staff_name: loggedStaffName,
+          job_id: finalJobId,
+          job_title: finalJobTitle,
+          date: todayStr,
+          start_time: sessionStartTime,
+          end_time: endTime,
+          duration: sessionDuration,
+          hours: sessionDuration / 3600
+        });
+      }
 
       // Save attendance check-out to DB via API and clear job binding from closed punch
       const newPunchSession = { in: checkInStr, out: checkOutStr, jobId: null, jobStartedAt: null };
@@ -650,10 +652,12 @@ export function Header({
   }, [isEmployee, isPunchedIn, activeJobTracker]);
 
   const handleCloseJobModal = async () => {
-    const shouldPunchOut = isEmployee && isPunchedInOrActive;
+    const shouldPunchOut = isEmployee && isPunchedIn && !activeJobTracker;
     setShowJobModal(false);
     setIsPunchInModalOpen(false);
     setSelectedJobId('');
+    setPunchError(null);
+    setPunchPincode('');
 
     if (shouldPunchOut) {
       await handlePunchOut();
@@ -670,7 +674,7 @@ export function Header({
       window.addEventListener('keydown', handleKeyDown);
       return () => window.removeEventListener('keydown', handleKeyDown);
     }
-  }, [isEmployee, showJobModal, isPunchInModalOpen, isPunchedInOrActive]);
+  }, [isEmployee, showJobModal, isPunchInModalOpen, isPunchedIn, activeJobTracker]);
 
   const confirmPunchIn = async () => {
     if (!selectedJobId) return;
@@ -768,7 +772,8 @@ export function Header({
     }
     setActiveJobTracker({ jobId: selectedJobId, startTime: now });
 
-    if (!selectedJobId.startsWith('activity-') && !selectedJobId.startsWith('fd-')) {
+    const targetJob = jobs.find(j => j.id === selectedJobId);
+    if (targetJob && !selectedJobId.startsWith('activity-') && !selectedJobId.startsWith('fd-')) {
       await updateJob(selectedJobId, { status: 'Progress', startedAt: new Date(now).toISOString() });
     }
 
@@ -814,25 +819,27 @@ export function Header({
           });
         }
       } else if (activeJobTracker.jobId.startsWith('activity-') || activeJobTracker.jobId.startsWith('fd-')) {
-        let prevTitle = 'Field Duty';
-        const duty = (fieldDuties || []).find(d => d.id === activeJobTracker.jobId);
-        if (duty) prevTitle = duty.name;
+        if (elapsed > 0) {
+          let prevTitle = 'Field Duty';
+          const duty = (fieldDuties || []).find(d => d.id === activeJobTracker.jobId);
+          if (duty) prevTitle = duty.name;
 
-        const loggedStaffId = currentUser?.id || staff[0]?.id || '1';
-        const loggedStaffName = currentUser?.name || staff.find(s => s.id === loggedStaffId)?.name || 'Unknown';
-        const todayStr = localDateStr(now);
+          const loggedStaffId = currentUser?.id || staff[0]?.id || '1';
+          const loggedStaffName = currentUser?.name || staff.find(s => s.id === loggedStaffId)?.name || 'Unknown';
+          const todayStr = localDateStr(now);
 
-        await addWorkLog({
-          staff_id: loggedStaffId,
-          staff_name: loggedStaffName,
-          job_id: activeJobTracker.jobId,
-          job_title: prevTitle,
-          date: todayStr,
-          start_time: activeJobTracker.startTime,
-          end_time: now,
-          duration: elapsed,
-          hours: elapsed / 3600
-        });
+          await addWorkLog({
+            staff_id: loggedStaffId,
+            staff_name: loggedStaffName,
+            job_id: activeJobTracker.jobId,
+            job_title: prevTitle,
+            date: todayStr,
+            start_time: activeJobTracker.startTime,
+            end_time: now,
+            duration: elapsed,
+            hours: elapsed / 3600
+          });
+        }
       }
     }
 
@@ -1094,28 +1101,34 @@ export function Header({
                 id="close-punch-modal-btn"
                 onClick={handleCloseJobModal} 
                 className="text-gray-400 hover:text-gray-600 transition-colors p-1 rounded-lg hover:bg-gray-100 cursor-pointer"
-                title={isPunchedInOrActive ? "Cancel & Punch Out" : "Close"}
+                title={isPunchedIn && !activeJobTracker ? "Cancel & Punch Out" : "Close"}
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
             <div className="p-4 space-y-3">
-              {isPunchedInOrActive && (
-                <div className="p-3 bg-amber-50/90 border border-amber-200/90 rounded-xl text-xs text-amber-800 flex items-start gap-2 animate-in fade-in">
-                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                  <p className="leading-relaxed">
-                    {activeJobTracker ? (
-                      <>
-                        You are currently working on <strong>{jobs.find(j => j.id === activeJobTracker.jobId)?.title || 'active duty'}</strong>. If you close this modal <strong>(X)</strong> without switching jobs, you will be <strong>punched out automatically</strong>.
-                      </>
-                    ) : (
-                      <>
-                        You are currently <strong>Punched In</strong>. Please select an assigned job or field duty to continue your shift. If you close this modal <strong>(X)</strong>, you will be <strong>punched out automatically</strong>.
-                      </>
-                    )}
-                  </p>
-                </div>
-              )}
+              {isPunchedInOrActive && (() => {
+                const activeDutyTitle = activeJobTracker
+                  ? (jobs.find(j => j.id === activeJobTracker.jobId)?.title ||
+                     (fieldDuties || []).find(d => d.id === activeJobTracker.jobId)?.name ||
+                     'active duty')
+                  : null;
+                return activeJobTracker ? (
+                  <div className="p-3 bg-primary/5 border border-primary/20 rounded-xl text-xs text-gray-700 flex items-start gap-2 animate-in fade-in">
+                    <ArrowRightLeft className="w-4 h-4 text-primary shrink-0 mt-0.5" />
+                    <p className="leading-relaxed">
+                      Currently tracking <strong>{activeDutyTitle}</strong>. Choose another job/duty to switch, or click <strong>Cancel</strong> to stay on your current task.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="p-3 bg-amber-50/90 border border-amber-200/90 rounded-xl text-xs text-amber-800 flex items-start gap-2 animate-in fade-in">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <p className="leading-relaxed">
+                      You are currently <strong>Punched In</strong>. Please select an assigned job or field duty to continue your shift. If you close this modal <strong>(X)</strong>, you will be <strong>punched out automatically</strong>.
+                    </p>
+                  </div>
+                );
+              })()}
 
               <label className="block text-xs font-bold text-gray-600 uppercase tracking-wider">
                 {activeJobTracker ? 'Select New Job or Duty:' : 'Select Assigned Job or Field Duty'}
@@ -1192,12 +1205,12 @@ export function Header({
                 type="button"
                 onClick={handleCloseJobModal}
                 className={`px-4 py-2 text-sm font-semibold rounded-xl transition-colors cursor-pointer ${
-                  isPunchedInOrActive 
+                  isPunchedIn && !activeJobTracker 
                     ? 'text-rose-600 hover:bg-rose-50 border border-rose-200' 
                     : 'text-gray-600 hover:bg-gray-100'
                 }`}
               >
-                {isPunchedInOrActive ? 'Cancel & Punch Out' : 'Cancel'}
+                {isPunchedIn && !activeJobTracker ? 'Cancel & Punch Out' : 'Cancel'}
               </button>
               <button 
                 id="confirm-punch-modal-btn"
