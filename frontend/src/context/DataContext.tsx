@@ -526,6 +526,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
   };
 
   const toggleRolePermission = async (role: string, action: string) => {
+    const prevSnapshot = rolePermissions;
     // Optimistically update local state
     setRolePermissions(prev => {
       const currentRoleObj = {
@@ -553,16 +554,21 @@ export function DataProvider({ children }: { children: ReactNode }) {
         },
         body: JSON.stringify({ role, action })
       });
-      if (res.ok) {
-        const data = await res.json();
-        if (data && typeof data === 'object') {
-          const merged = mergeRolePermissionsWithDefaults(data);
-          setRolePermissions(merged);
-          localStorage.setItem('rolePermissions', JSON.stringify(merged));
-        }
+      if (!res.ok) {
+        const errData = await res.json().catch(() => null);
+        throw new Error(errData?.detail || `HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      if (data && typeof data === 'object') {
+        const merged = mergeRolePermissionsWithDefaults(data);
+        setRolePermissions(merged);
+        localStorage.setItem('rolePermissions', JSON.stringify(merged));
       }
     } catch (err) {
-      console.warn("Backend permissions toggle sync notice:", err);
+      setRolePermissions(prevSnapshot);
+      localStorage.setItem('rolePermissions', JSON.stringify(prevSnapshot));
+      console.warn("Backend permissions toggle failed:", err);
+      throw err;
     }
   };
 
@@ -1636,6 +1642,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       await apiFetch(`${API_BASE_URL}/jobs/${id}`, { method: 'DELETE' });
     } catch (e) {
       console.error('Failed to delete job on server:', e);
+      throw e;
     }
     setJobs(prev => prev.filter(j => j.id !== id));
     if (activeJobTracker && activeJobTracker.jobId === id) {
@@ -1725,10 +1732,15 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
   const deleteInvoice = async (id: string) => {
     invoicesSyncGuardRef.current += 1;
-    try { await apiFetch(`${API_BASE_URL}/invoices/${id}`, { method: 'DELETE' }); } catch {}
+    try {
+      await apiFetch(`${API_BASE_URL}/invoices/${id}`, { method: 'DELETE' });
+    } catch (err) {
+      console.error('Failed to delete invoice on server:', err);
+      throw err;
+    }
     setInvoices(prev => {
       const next = prev.filter(inv => inv.id !== id);
-      try { localStorage.setItem('cache_invoices', JSON.stringify(next)); } catch {}
+      saveCache('cache_invoices', next);
       return next;
     });
   };
@@ -1758,14 +1770,9 @@ export function DataProvider({ children }: { children: ReactNode }) {
         return next;
       });
       return norm;
-    } catch {
-      const norm = normalizePayroll(payrollData);
-      setPayroll(prev => {
-        const next = [norm, ...prev.filter(p => p.id !== norm.id && !(p.staffId === norm.staffId && p.month === norm.month))];
-        saveCache('cache_payroll', next);
-        return next;
-      });
-      return norm;
+    } catch (err) {
+      console.warn('[addPayroll] Failed to save payroll via API:', err);
+      throw err;
     }
   };
 
@@ -1799,12 +1806,9 @@ export function DataProvider({ children }: { children: ReactNode }) {
         return next;
       });
       return norm;
-    } catch {
-      setPayroll(prev => {
-        const next = prev.map(p => p.id === id ? normalizePayroll({ ...p, ...updateData }) : p);
-        saveCache('cache_payroll', next);
-        return next;
-      });
+    } catch (err) {
+      console.warn('[updatePayroll] Failed to update payroll via API:', err);
+      throw err;
     }
   };
 
@@ -1836,17 +1840,9 @@ export function DataProvider({ children }: { children: ReactNode }) {
         return next;
       });
       return normed;
-    } catch {
-      const normed = records.map(normalizePayroll);
-      setPayroll(prev => {
-        let next = [...prev];
-        normed.forEach(nr => {
-          next = [nr, ...next.filter(p => p.id !== nr.id && !(p.staffId === nr.staffId && p.month === nr.month))];
-        });
-        saveCache('cache_payroll', next);
-        return next;
-      });
-      return normed;
+    } catch (err) {
+      console.warn('[bulkUpsertPayroll] Failed to upsert payroll via API:', err);
+      throw err;
     }
   };
 
@@ -1891,12 +1887,15 @@ export function DataProvider({ children }: { children: ReactNode }) {
     try {
       const data = await apiFetch(`${API_BASE_URL}/daily-progress`, { method: 'POST', body: JSON.stringify(progressData) });
       const norm = normalizeDailyProgress(data);
-      setDailyProgressRecords(prev => [norm, ...prev.filter(r => r.id !== norm.id)]);
+      setDailyProgressRecords(prev => {
+        const next = [norm, ...prev.filter(r => r.id !== norm.id)];
+        saveCache('cache_daily_progress', next);
+        return next;
+      });
       return norm;
-    } catch {
-      const norm = normalizeDailyProgress({ ...progressData, id: progressData.id || `prog-${Date.now()}` });
-      setDailyProgressRecords(prev => [norm, ...prev]);
-      return norm;
+    } catch (err) {
+      console.warn('[addDailyProgress] Failed to save daily progress via API:', err);
+      throw err;
     }
   };
 
@@ -1904,10 +1903,15 @@ export function DataProvider({ children }: { children: ReactNode }) {
     try {
       const data = await apiFetch(`${API_BASE_URL}/daily-progress/${id}`, { method: 'PUT', body: JSON.stringify(updateData) });
       const norm = normalizeDailyProgress(data);
-      setDailyProgressRecords(prev => prev.map(r => r.id === id ? norm : r));
+      setDailyProgressRecords(prev => {
+        const next = prev.map(r => r.id === id ? norm : r);
+        saveCache('cache_daily_progress', next);
+        return next;
+      });
       return norm;
-    } catch {
-      setDailyProgressRecords(prev => prev.map(r => r.id === id ? normalizeDailyProgress({ ...r, ...updateData }) : r));
+    } catch (err) {
+      console.warn('[updateDailyProgress] Failed to update daily progress via API:', err);
+      throw err;
     }
   };
 
@@ -1920,34 +1924,13 @@ export function DataProvider({ children }: { children: ReactNode }) {
       });
       setEmployeeEvaluations(prev => {
         const next = [data, ...prev.filter(e => e.id !== data.id && !(e.employee_id === data.employee_id && e.month === data.month))];
-        try { localStorage.setItem('cache_employee_evaluations', JSON.stringify(next)); } catch {}
+        saveCache('cache_employee_evaluations', next);
         return next;
       });
       return data;
-    } catch {
-      const fallbackItem: EmployeeEvaluationRecord = {
-        id: evalData.id || `eom-${Date.now()}`,
-        employee_id: evalData.employee_id || '',
-        employee_name: evalData.employee_name || '',
-        employee_role: evalData.employee_role || '',
-        month: evalData.month || '',
-        year: evalData.year || 2026,
-        criteria_scores: evalData.criteria_scores || {},
-        total_score: evalData.total_score || 0,
-        max_score: evalData.max_score || 100,
-        percentage: evalData.percentage || 0,
-        is_winner: evalData.is_winner || false,
-        badge: evalData.badge || '',
-        manager_remarks: evalData.manager_remarks || '',
-        evaluated_by: evalData.evaluated_by || currentUser.name,
-        evaluated_by_role: evalData.evaluated_by_role || currentUserRole
-      };
-      setEmployeeEvaluations(prev => {
-        const next = [fallbackItem, ...prev.filter(e => e.id !== fallbackItem.id && !(e.employee_id === fallbackItem.employee_id && e.month === fallbackItem.month))];
-        try { localStorage.setItem('cache_employee_evaluations', JSON.stringify(next)); } catch {}
-        return next;
-      });
-      return fallbackItem;
+    } catch (err) {
+      console.warn('[addOrUpdateEvaluation] Failed to save evaluation via API:', err);
+      throw err;
     }
   };
 
@@ -1962,32 +1945,26 @@ export function DataProvider({ children }: { children: ReactNode }) {
           if (e.month === data.month) return { ...e, is_winner: false };
           return e;
         });
-        try { localStorage.setItem('cache_employee_evaluations', JSON.stringify(next)); } catch {}
+        saveCache('cache_employee_evaluations', next);
         return next;
       });
       return data;
-    } catch {
-      setEmployeeEvaluations(prev => {
-        const target = prev.find(e => e.id === evalId);
-        const targetMonth = target?.month;
-        const next = prev.map(e => {
-          if (e.id === evalId) return { ...e, is_winner: true, badge: e.badge || 'Employee of the Month' };
-          if (targetMonth && e.month === targetMonth) return { ...e, is_winner: false };
-          return e;
-        });
-        try { localStorage.setItem('cache_employee_evaluations', JSON.stringify(next)); } catch {}
-        return next;
-      });
+    } catch (err) {
+      console.warn('[crownWinner] Failed to crown winner via API:', err);
+      throw err;
     }
   };
 
   const deleteEvaluation = async (evalId: string) => {
     try {
       await apiFetch(`${API_BASE_URL}/employee-of-month/${evalId}`, { method: 'DELETE' });
-    } catch {}
+    } catch (err) {
+      console.warn('[deleteEvaluation] Failed to delete evaluation via API:', err);
+      throw err;
+    }
     setEmployeeEvaluations(prev => {
       const next = prev.filter(e => e.id !== evalId);
-      try { localStorage.setItem('cache_employee_evaluations', JSON.stringify(next)); } catch {}
+      saveCache('cache_employee_evaluations', next);
       return next;
     });
   };
@@ -1999,26 +1976,30 @@ export function DataProvider({ children }: { children: ReactNode }) {
       ((p.employeeName || p.employee_name || '')?.toLowerCase() === staffName.toLowerCase()) && p.date === todayStr
     );
 
-    if (existingProg) {
-      const currentDone = Array.isArray(existingProg.tasksDone) ? existingProg.tasksDone : (Array.isArray(existingProg.tasks_done) ? existingProg.tasks_done : []);
-      const updatedDone = Array.from(new Set([...currentDone, taskTitle]));
-      const currentHours = Number(existingProg.hoursLogged || existingProg.hours_logged || 0);
-      const updatedHours = Number((currentHours + hoursAdded).toFixed(1));
-      await updateDailyProgress(existingProg.id, {
-        tasks_done: updatedDone,
-        hours_logged: updatedHours
-      });
-    } else {
-      await addDailyProgress({
-        employee_name: staffName,
-        role: role || 'Staff Member',
-        date: todayStr,
-        tasks_done: [taskTitle],
-        tasks_pending: [],
-        hours_logged: hoursAdded > 0 ? hoursAdded : 0.1,
-        verification_status: 'Pending',
-        rating: 0
-      });
+    try {
+      if (existingProg) {
+        const currentDone = Array.isArray(existingProg.tasksDone) ? existingProg.tasksDone : (Array.isArray(existingProg.tasks_done) ? existingProg.tasks_done : []);
+        const updatedDone = Array.from(new Set([...currentDone, taskTitle]));
+        const currentHours = Number(existingProg.hoursLogged || existingProg.hours_logged || 0);
+        const updatedHours = Number((currentHours + hoursAdded).toFixed(1));
+        await updateDailyProgress(existingProg.id, {
+          tasks_done: updatedDone,
+          hours_logged: updatedHours
+        });
+      } else {
+        await addDailyProgress({
+          employee_name: staffName,
+          role: role || 'Staff Member',
+          date: todayStr,
+          tasks_done: [taskTitle],
+          tasks_pending: [],
+          hours_logged: hoursAdded > 0 ? hoursAdded : 0.1,
+          verification_status: 'Pending',
+          rating: 0
+        });
+      }
+    } catch (err) {
+      console.warn('[syncDailyProgressForTask] Failed to sync daily progress in background:', err);
     }
   };
 
@@ -2084,11 +2065,9 @@ export function DataProvider({ children }: { children: ReactNode }) {
         return next;
       });
       return norm;
-    } catch (err: any) {
-      if (err?.status >= 400) throw err;
-      const norm = normalizeLead(leadData);
-      setLeads(prev => [norm, ...prev]);
-      return norm;
+    } catch (err) {
+      console.warn('[addLead] Failed to add lead via API:', err);
+      throw err;
     }
   };
 
@@ -2103,17 +2082,18 @@ export function DataProvider({ children }: { children: ReactNode }) {
         return next;
       });
       return norm;
-    } catch (err: any) {
-      if (err?.status >= 400) throw err;
-      setLeads(prev => prev.map(l => l.id === id ? normalizeLead({ ...l, ...updateData }) : l));
+    } catch (err) {
+      console.warn('[updateLead] Failed to update lead via API:', err);
+      throw err;
     }
   };
 
   const deleteLead = async (id: string) => {
     try {
       await apiFetch(`${API_BASE_URL}/leads/${id}`, { method: 'DELETE' });
-    } catch (err: any) {
-      if (err?.status >= 400) throw err;
+    } catch (err) {
+      console.warn('[deleteLead] Failed to delete lead via API:', err);
+      throw err;
     }
     setLeads(prev => {
       const next = prev.filter(l => l.id !== id);
@@ -2214,10 +2194,9 @@ export function DataProvider({ children }: { children: ReactNode }) {
       };
       setAttendance(prev => [mapped, ...prev]);
       return mapped;
-    } catch (err: any) {
-      if (err?.status >= 400) throw err;
-      setAttendance(prev => [attData, ...prev]);
-      return attData;
+    } catch (err) {
+      console.warn('[addAttendance] Failed to add attendance via API:', err);
+      throw err;
     }
   };
 
@@ -2244,9 +2223,9 @@ export function DataProvider({ children }: { children: ReactNode }) {
       };
       setAttendance(prev => prev.map(a => a.id === id ? mapped : a));
       return mapped;
-    } catch (err: any) {
-      if (err?.status >= 400) throw err;
-      setAttendance(prev => prev.map(a => a.id === id ? { ...a, ...updateData } : a));
+    } catch (err) {
+      console.warn('[updateAttendance] Failed to update attendance via API:', err);
+      throw err;
     }
   };
 
@@ -2463,14 +2442,17 @@ export function DataProvider({ children }: { children: ReactNode }) {
       return norm;
     } catch (err) {
       console.warn("Failed to persist worklog via API:", err);
-      const norm = normalizeWorkLog({ ...logData, id: logData.id || `log-${Date.now()}` });
-      setWorkLogs(prev => [norm, ...prev]);
-      return norm;
+      throw err;
     }
   };
 
   const deleteWorkLog = async (id: string) => {
-    try { await apiFetch(`${API_BASE_URL}/worklogs/${id}`, { method: 'DELETE' }); } catch {}
+    try {
+      await apiFetch(`${API_BASE_URL}/worklogs/${id}`, { method: 'DELETE' });
+    } catch (err) {
+      console.warn("Failed to delete worklog via API:", err);
+      throw err;
+    }
     setWorkLogs(prev => prev.filter(w => w.id !== id));
   };
 
@@ -2523,27 +2505,45 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const addFieldDuty = async (dutyData: any) => {
     try {
       const data = await apiFetch(`${API_BASE_URL}/field-duties`, { method: 'POST', body: JSON.stringify(dutyData) });
-      setFieldDuties(prev => [...prev, data]);
+      setFieldDuties(prev => {
+        const next = [...prev, data];
+        saveCache('cache_field_duties', next);
+        return next;
+      });
       return data;
-    } catch {
-      setFieldDuties(prev => [...prev, dutyData]);
-      return dutyData;
+    } catch (err) {
+      console.warn('[addFieldDuty] Failed to add field duty via API:', err);
+      throw err;
     }
   };
 
   const updateFieldDuty = async (id: string, updateData: any) => {
     try {
       const data = await apiFetch(`${API_BASE_URL}/field-duties/${id}`, { method: 'PUT', body: JSON.stringify(updateData) });
-      setFieldDuties(prev => prev.map(v => v.id === id ? data : v));
+      setFieldDuties(prev => {
+        const next = prev.map(v => v.id === id ? data : v);
+        saveCache('cache_field_duties', next);
+        return next;
+      });
       return data;
-    } catch {
-      setFieldDuties(prev => prev.map(v => v.id === id ? { ...v, ...updateData } : v));
+    } catch (err) {
+      console.warn('[updateFieldDuty] Failed to update field duty via API:', err);
+      throw err;
     }
   };
 
   const deleteFieldDuty = async (id: string) => {
-    try { await apiFetch(`${API_BASE_URL}/field-duties/${id}`, { method: 'DELETE' }); } catch {}
-    setFieldDuties(prev => prev.filter(v => v.id !== id));
+    try {
+      await apiFetch(`${API_BASE_URL}/field-duties/${id}`, { method: 'DELETE' });
+    } catch (err) {
+      console.warn('[deleteFieldDuty] Failed to delete field duty via API:', err);
+      throw err;
+    }
+    setFieldDuties(prev => {
+      const next = prev.filter(v => v.id !== id);
+      saveCache('cache_field_duties', next);
+      return next;
+    });
   };
 
   const convertLeadToClient = (lead: any) => {
@@ -2565,7 +2565,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       phone: lead.phone || '',
       status: 'Active',
     };
-    addClient(newClient);
+    addClient(newClient).catch(err => console.warn('[convertLeadToClient] Auto-convert failed:', err));
   };
 
   const addProject = async (clientId: string, projectData: any) => {
@@ -2596,17 +2596,9 @@ export function DataProvider({ children }: { children: ReactNode }) {
         return c;
       }));
       return norm;
-    } catch {
-      const norm = normalizeProject(payload);
-      setProjects(prev => [norm, ...prev.filter(p => p.id !== norm.id)]);
-      setClients(prev => prev.map(c => {
-        if (c.id === clientId) {
-          const filtered = (c.projects || []).filter((p: any) => p.id !== norm.id && p.name !== norm.name);
-          return { ...c, projects: [norm, ...filtered] };
-        }
-        return c;
-      }));
-      return norm;
+    } catch (err) {
+      console.warn('[addProject] Failed to create project via API:', err);
+      throw err;
     }
   };
 
@@ -2679,29 +2671,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
         return norm;
       } catch (err) {
         console.error('Failed to update project via API:', err);
-        const norm = normalizeProject({ ...targetProject, ...payload, id: projectId });
-        setProjects(prev => {
-          const exists = prev.some(p => p.id === projectId);
-          return exists ? prev.map(p => p.id === projectId ? norm : p) : [norm, ...prev];
-        });
-        setClients(prev => prev.map(c => {
-          if (c.id === clientId || c.id === norm.clientId) {
-            let matched = false;
-            const updated = (c.projects || []).map((p: any, idx: number) => {
-              if (p.id === projectId || (projIdx >= 0 && idx === projIdx)) {
-                matched = true;
-                return norm;
-              }
-              return p;
-            });
-            if (!matched) {
-              updated.push(norm);
-            }
-            return { ...c, projects: updated };
-          }
-          return c;
-        }));
-        return norm;
+        throw err;
       }
     } else {
       const norm = normalizeProject({ ...projectData, clientId });
@@ -2726,6 +2696,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       await apiFetch(`${API_BASE_URL}/projects/${id}`, { method: 'DELETE' });
     } catch (e) {
       console.warn('Backend delete project error:', e);
+      throw e;
     }
     setProjects(prev => {
       const next = prev.filter(p => p.id !== id && p.name !== id);

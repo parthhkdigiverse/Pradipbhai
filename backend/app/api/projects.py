@@ -7,7 +7,7 @@ from app.database import get_db
 from app.models.project import Project
 from app.models.staff import Staff
 from app.schemas.project import ProjectCreate, ProjectUpdate, ProjectOut
-from app.api.deps import require_permission
+from app.api.deps import get_current_user, require_permission, check_any_permission, is_admin_user
 
 router = APIRouter(prefix="/projects", tags=["Projects"])
 
@@ -91,7 +91,7 @@ async def update_project(
 async def delete_project(
     project_id: str,
     db: AsyncSession = Depends(get_db),
-    _: Staff = Depends(require_permission("Create/Edit Projects")),
+    current_user: Staff = Depends(get_current_user),
 ):
     result = await db.execute(select(Project).where(Project.id == project_id))
     project = result.scalar_one_or_none()
@@ -100,6 +100,15 @@ async def delete_project(
         project = result2.scalars().first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
+
+    is_sm = (getattr(project, "category", "") or "").strip().lower() == "social media"
+    required_perms = ("Delete Projects", "Manage Social Posts") if is_sm else ("Delete Projects", "Create/Edit Projects")
+    if not is_admin_user(current_user) and not await check_any_permission(current_user, required_perms, db):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission denied to delete this project",
+        )
+
     await db.delete(project)
     await db.commit()
 

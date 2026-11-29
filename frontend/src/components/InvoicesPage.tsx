@@ -544,7 +544,11 @@ export function InvoicesPage() {
       confirmText: 'Delete Invoice'
     });
     if (ok) {
-      deleteInvoice(id);
+      try {
+        await deleteInvoice(id);
+      } catch (err: any) {
+        alert(err?.message || 'Failed to delete invoice.');
+      }
     }
   };
 

@@ -715,6 +715,7 @@ export function PayrollPage() {
       merged.netPay = netVal;
       merged.net_salary = netVal;
 
+      const prevSnapshot = payroll;
       setPayroll(prev => prev.map(p => (p.id === existing.id ? merged : p)));
 
       try {
@@ -724,8 +725,10 @@ export function PayrollPage() {
           deductions: dedVal,
           netPay: netVal,
         });
-      } catch (e) {
+      } catch (e: any) {
         console.error('Failed to sync payroll update to backend', e);
+        setPayroll(prevSnapshot);
+        alert(e?.message || 'Failed to save payroll update.');
       }
     } else {
       const emp = staff.find(s => s.id === staffId);
@@ -756,12 +759,15 @@ export function PayrollPage() {
       newRecord.netPay = Math.max(0, (newRecord.basic ?? basicVal) - (newRecord.deductions ?? dedVal));
       newRecord.net_salary = newRecord.netPay;
 
+      const prevSnapshot = payroll;
       setPayroll(prev => [...prev, newRecord]);
 
       try {
         await addPayroll(newRecord);
-      } catch (e) {
+      } catch (e: any) {
         console.error('Failed to sync new payroll record to backend', e);
+        setPayroll(prevSnapshot);
+        alert(e?.message || 'Failed to create payroll record.');
       }
     }
   };
@@ -815,7 +821,11 @@ export function PayrollPage() {
     }
 
     if (recordsToUpsert.length === 0) return;
-    await bulkUpsertPayroll(recordsToUpsert);
+    try {
+      await bulkUpsertPayroll(recordsToUpsert);
+    } catch (e: any) {
+      alert(e?.message || 'Failed to mark payroll records as paid.');
+    }
   };
 
   return (

@@ -869,7 +869,8 @@ export function AttendancePage() {
                 <tbody className="divide-y divide-gray-100">
                   {employeeHistory.records.length > 0 ? (
                     employeeHistory.records.map((rec) => {
-                      const dateObj = new Date(rec.date);
+                      const rawDate = String(rec.date || '').trim();
+                      const dateObj = new Date(/^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? `${rawDate}T00:00:00` : rawDate);
                       const dayName = isNaN(dateObj.getTime()) ? '-' : dateObj.toLocaleDateString('en-US', { weekday: 'long' });
                       const checkInVal = rec.checkIn ?? rec.check_in ?? '';
                       const checkOutVal = rec.checkOut ?? rec.check_out ?? '';

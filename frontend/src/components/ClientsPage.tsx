@@ -212,14 +212,18 @@ export function ClientsPage() {
   const handleSaveProject = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canCreateEditProjects) return;
-    if (projectClientId) {
-      if (editingProjectIndex !== null) {
-        await updateProject(projectClientId, editingProjectIndex, projectFormData);
-      } else {
-        await addProject(projectClientId, projectFormData);
+    try {
+      if (projectClientId) {
+        if (editingProjectIndex !== null) {
+          await updateProject(projectClientId, editingProjectIndex, projectFormData);
+        } else {
+          await addProject(projectClientId, projectFormData);
+        }
       }
+      handleCloseProjectModal();
+    } catch (err: any) {
+      alert(err?.message || 'Failed to save project.');
     }
-    handleCloseProjectModal();
   };
 
   const handleSaveClient = async (e: React.FormEvent) => {
@@ -354,7 +358,11 @@ export function ClientsPage() {
     
     // New clients this month
     const thisMonth = new Date().getMonth();
-    const newClients = clients.filter(c => c.clientSince && new Date(c.clientSince).getMonth() === thisMonth).length;
+    const newClients = clients.filter(c => {
+      if (!c.clientSince) return false;
+      const d = new Date(/^\d{4}-\d{2}-\d{2}$/.test(c.clientSince.trim()) ? `${c.clientSince.trim()}T00:00:00` : c.clientSince);
+      return !isNaN(d.getTime()) && d.getMonth() === thisMonth;
+    }).length;
 
     return [
       { title: "Active Clients", value: activeClients.length.toString(), trend: "+2", trendUp: true, icon: <Building className="w-5 h-5" />, color: "text-primary" },

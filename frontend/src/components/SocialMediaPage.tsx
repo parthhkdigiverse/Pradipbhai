@@ -1,14 +1,17 @@
 import { useState, useMemo } from 'react';
-import { Megaphone, Calendar as CalendarIcon, Plus, X, Maximize, Minimize, Search } from 'lucide-react';
+import { Megaphone, Calendar as CalendarIcon, Plus, X, Maximize, Minimize, Search, Trash2 } from 'lucide-react';
 import { useSettings } from '../context/SettingsContext';
 import { useData } from '../context/DataContext';
+import { useConfirm } from '../context/ConfirmContext';
 import { formatDate } from '../utils/dateFormatter';
 import { SearchableSelect } from './SearchableSelect';
 
 export function SocialMediaPage() {
   const { dateFormat } = useSettings();
-  const { clients, projects, updateProject, addProject, currentUserRole, hasPermission } = useData();
+  const { confirm } = useConfirm();
+  const { clients, projects, updateProject, addProject, deleteProject, currentUserRole, hasPermission } = useData();
   const canManageSM = hasPermission(currentUserRole, 'Manage Social Posts');
+  const canDeleteSMProject = canManageSM || hasPermission(currentUserRole, 'Delete Projects');
   
   // Add SM Project Modal State
   const [isAddProjectModalOpen, setIsAddProjectModalOpen] = useState(false);
@@ -20,16 +23,39 @@ export function SocialMediaPage() {
     deadline: ''
   });
 
-  const handleSaveNewProject = (e: React.FormEvent) => {
+  const handleSaveNewProject = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedClientIdForSM || !newProjectForm.name.trim()) return;
-    addProject(selectedClientIdForSM, {
-      ...newProjectForm,
-      category: 'Social Media'
+    try {
+      await addProject(selectedClientIdForSM, {
+        ...newProjectForm,
+        category: 'Social Media'
+      });
+      setIsAddProjectModalOpen(false);
+      setNewProjectForm({ name: '', status: 'Active', budget: '', deadline: '' });
+      setSelectedClientIdForSM('');
+    } catch (err: any) {
+      alert(err?.message || 'Failed to create Social Media project.');
+    }
+  };
+
+  const handleDeleteProject = async (proj: any) => {
+    if (!canDeleteSMProject) return;
+    const ok = await confirm({
+      title: 'Delete Social Media Project',
+      message: `Are you sure you want to delete "${proj.name || 'this project'}" and its content calendar? This action cannot be undone.`,
+      variant: 'danger',
+      confirmText: 'Delete Project'
     });
-    setIsAddProjectModalOpen(false);
-    setNewProjectForm({ name: '', status: 'Active', budget: '', deadline: '' });
-    setSelectedClientIdForSM('');
+    if (!ok) return;
+    try {
+      await deleteProject(proj.id || proj.name, proj.clientId);
+      if (activeProject && (activeProject.id === proj.id || activeProject.name === proj.name)) {
+        handleCloseCalendar();
+      }
+    } catch (err: any) {
+      alert(err?.message || 'Failed to delete Social Media project.');
+    }
   };
   
   // Extract Social Media projects
@@ -93,8 +119,8 @@ export function SocialMediaPage() {
   const filteredProjects = useMemo(() => {
     return smProjects.filter(p => {
       const sLower = searchTerm.toLowerCase();
-      const matchSearch = p.name.toLowerCase().includes(sLower) || 
-                          p.clientName.toLowerCase().includes(sLower) ||
+      const matchSearch = (p.name || '').toLowerCase().includes(sLower) || 
+                          (p.clientName || '').toLowerCase().includes(sLower) ||
                           (p.category && p.category.toLowerCase().includes(sLower)) ||
                           (p.status && p.status.toLowerCase().includes(sLower));
       const matchClient = filterClient === 'All' || p.clientName === filterClient;
@@ -136,7 +162,23 @@ export function SocialMediaPage() {
     setIsFullScreen(false);
   };
 
-  const handleSaveItem = (e: React.FormEvent) => {
+  const persistCalendarUpdate = async (updatedCalendar: any[]): Promise<boolean> => {
+    if (!activeProject) return false;
+    const prevSnapshot = activeProject;
+    const updatedProjectData = { ...activeProject, contentCalendar: updatedCalendar };
+    const { clientId, clientName, clientContact, originalProjectIndex, ...pureProjectData } = updatedProjectData;
+    setActiveProject(updatedProjectData);
+    try {
+      await updateProject(activeProject.clientId, activeProject.id || activeProject.originalProjectIndex, { ...pureProjectData, id: activeProject.id });
+      return true;
+    } catch (err: any) {
+      setActiveProject(prevSnapshot);
+      alert(err?.message || 'Failed to save content calendar changes.');
+      return false;
+    }
+  };
+
+  const handleSaveItem = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeProject) return;
 
@@ -145,51 +187,38 @@ export function SocialMediaPage() {
       id: Math.random().toString(36).substr(2, 9),
     };
 
-    const updatedCalendar = [...activeProject.contentCalendar, newItem];
-    const updatedProjectData = {
-      ...activeProject,
-      contentCalendar: updatedCalendar
-    };
-
-    // Remove the extra fields we injected before saving to global state
-    const { clientId, clientName, clientContact, originalProjectIndex, ...pureProjectData } = updatedProjectData;
-    
-    updateProject(activeProject.clientId, activeProject.id || activeProject.originalProjectIndex, { ...pureProjectData, id: activeProject.id });
-    
-    // Update local active project state to reflect instantly in the modal
-    setActiveProject(updatedProjectData);
-    
-    setIsAddingItem(false);
-    setNewItemForm({ title: '', type: 'Post', status: 'To Do', date: '' });
+    const updatedCalendar = [...(activeProject.contentCalendar || []), newItem];
+    if (await persistCalendarUpdate(updatedCalendar)) {
+      setIsAddingItem(false);
+      setNewItemForm({ title: '', type: 'Post', status: 'To Do', date: '' });
+    }
   };
 
-  const handleDeleteItem = (itemId: string) => {
+  const handleDeleteItem = async (itemId: string) => {
     if (!activeProject) return;
-    
-    const updatedCalendar = activeProject.contentCalendar.filter((item: any) => item.id !== itemId);
-    const updatedProjectData = { ...activeProject, contentCalendar: updatedCalendar };
-    
-    const { clientId, clientName, clientContact, originalProjectIndex, ...pureProjectData } = updatedProjectData;
-    updateProject(activeProject.clientId, activeProject.id || activeProject.originalProjectIndex, { ...pureProjectData, id: activeProject.id });
-    setActiveProject(updatedProjectData);
+    const updatedCalendar = (activeProject.contentCalendar || []).filter((item: any) => item.id !== itemId);
+    await persistCalendarUpdate(updatedCalendar);
   };
 
-  const handleGenerateBulkSlots = () => {
-    if (!bulkStartDate || !bulkEndDate) return;
+  const handleGenerateBulkSlots = async () => {
+    if (!bulkStartDate || !bulkEndDate || !activeProject) return;
     
-    const start = new Date(bulkStartDate);
-    const end = new Date(bulkEndDate);
-    if (end < start) return;
+    const start = new Date(/^\d{4}-\d{2}-\d{2}$/.test(bulkStartDate.trim()) ? `${bulkStartDate.trim()}T00:00:00` : bulkStartDate);
+    const end = new Date(/^\d{4}-\d{2}-\d{2}$/.test(bulkEndDate.trim()) ? `${bulkEndDate.trim()}T00:00:00` : bulkEndDate);
+    if (isNaN(start.getTime()) || isNaN(end.getTime()) || end < start) return;
 
     const generated = [];
     for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
       if (bulkSelectedDays.includes(d.getDay())) {
+        const yyyy = d.getFullYear();
+        const mm = String(d.getMonth() + 1).padStart(2, '0');
+        const dd = String(d.getDate()).padStart(2, '0');
         generated.push({
           id: `bulk-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
           title: `Bulk ${bulkFormatType}`,
           type: bulkFormatType,
           status: 'To Do',
-          date: d.toISOString().split('T')[0]
+          date: `${yyyy}-${mm}-${dd}`
         });
       }
     }
@@ -197,16 +226,13 @@ export function SocialMediaPage() {
     if (generated.length === 0) return;
 
     const updatedCalendar = [...(activeProject.contentCalendar || []), ...generated];
-    const updatedProjectData = { ...activeProject, contentCalendar: updatedCalendar };
-    const { clientId, clientName, clientContact, originalProjectIndex, ...pureProjectData } = updatedProjectData;
-    
-    updateProject(activeProject.clientId, activeProject.id || activeProject.originalProjectIndex, { ...pureProjectData, id: activeProject.id });
-    setActiveProject(updatedProjectData);
-    setIsBulkAddModalOpen(false);
+    if (await persistCalendarUpdate(updatedCalendar)) {
+      setIsBulkAddModalOpen(false);
+    }
   };
 
-  const handleGenerateVisualSlots = () => {
-    if (visualSelectedDates.length === 0) return;
+  const handleGenerateVisualSlots = async () => {
+    if (visualSelectedDates.length === 0 || !activeProject) return;
 
     const generated = visualSelectedDates.map(dateStr => {
       return {
@@ -219,12 +245,9 @@ export function SocialMediaPage() {
     });
 
     const updatedCalendar = [...(activeProject.contentCalendar || []), ...generated];
-    const updatedProjectData = { ...activeProject, contentCalendar: updatedCalendar };
-    const { clientId, clientName, clientContact, originalProjectIndex, ...pureProjectData } = updatedProjectData;
-    
-    updateProject(activeProject.clientId, activeProject.id || activeProject.originalProjectIndex, { ...pureProjectData, id: activeProject.id });
-    setActiveProject(updatedProjectData);
-    setIsBulkAddModalOpen(false);
+    if (await persistCalendarUpdate(updatedCalendar)) {
+      setIsBulkAddModalOpen(false);
+    }
   };
 
   const toggleBulkDay = (dayIdx: number) => {
@@ -381,14 +404,25 @@ export function SocialMediaPage() {
                       <span className="bg-primary/10 text-primary px-3 py-1 rounded-lg text-[10px] font-bold uppercase tracking-wider">{proj.status}</span>
                     </td>
                     <td className="py-4 px-6 text-center">
-                      <div className="flex items-center justify-center">
+                      <div className="flex items-center justify-center gap-2">
                         <button 
+                          type="button"
                           onClick={() => handleOpenCalendar(proj)}
-                          className="px-4 py-1.5 bg-primary hover:bg-primary text-white rounded-xl text-xs font-bold shadow-md shadow-primary/20 hover:shadow-lg hover:shadow-primary/20 transition-all hover:-translate-y-0.5 flex items-center gap-2"
+                          className="px-4 py-1.5 bg-primary hover:bg-primary text-white rounded-xl text-xs font-bold shadow-md shadow-primary/20 hover:shadow-lg hover:shadow-primary/20 transition-all hover:-translate-y-0.5 flex items-center gap-2 cursor-pointer"
                         >
                           <CalendarIcon className="w-3.5 h-3.5" />
                           Calendar
                         </button>
+                        {canDeleteSMProject && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteProject(proj)}
+                            className="p-2 rounded-xl bg-rose-50 text-rose-600 hover:bg-rose-100 hover:text-rose-700 transition-colors cursor-pointer"
+                            title="Delete Project"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -518,17 +552,14 @@ export function SocialMediaPage() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-gray-100">
-                        {[...activeProject.contentCalendar].sort((a,b) => new Date(a.date).getTime() - new Date(b.date).getTime()).map((item: any) => {
+                        {[...(activeProject.contentCalendar || [])].sort((a, b) => (new Date(a.date || '').getTime() || 0) - (new Date(b.date || '').getTime() || 0)).map((item: any) => {
                           
-                          const saveInlineEdit = (field: string, value: string) => {
+                          const saveInlineEdit = async (field: string, value: string) => {
                             const updatedCalendar = activeProject.contentCalendar.map((x: any) =>
                               x.id === item.id ? { ...x, [field]: value } : x
                             );
-                            const updatedProjectData = { ...activeProject, contentCalendar: updatedCalendar };
-                            const { clientId, clientName, clientContact, originalProjectIndex, ...pureProjectData } = updatedProjectData;
-                            updateProject(activeProject.clientId, activeProject.id || activeProject.originalProjectIndex, { ...pureProjectData, id: activeProject.id });
-                            setActiveProject(updatedProjectData);
                             setInlineEdit(null);
+                            await persistCalendarUpdate(updatedCalendar);
                           };
 
                           const startEdit = (e: React.MouseEvent, field: string, value: string) => {
@@ -688,10 +719,19 @@ export function SocialMediaPage() {
                               <td className="px-5 py-3">
                                 <InlineStatus field="status" value={item.status} options={['To Do', 'In Progress', 'Pending Approval', 'Approved', 'Published']} />
                               </td>
-                              <td className="px-5 py-3">
-                                <button onClick={() => handleDeleteItem(item.id)} className="p-1.5 text-gray-300 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-all rounded-lg hover:bg-red-50">
-                                  <X className="w-4 h-4" />
-                                </button>
+                              <td className="px-5 py-3 text-center">
+                                {canManageSM ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteItem(item.id)}
+                                    className="p-1.5 text-rose-500 hover:text-rose-700 bg-rose-50/70 hover:bg-rose-100 transition-all rounded-lg cursor-pointer"
+                                    title="Delete post"
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                ) : (
+                                  <span className="text-gray-300">—</span>
+                                )}
                               </td>
                             </tr>
                           );

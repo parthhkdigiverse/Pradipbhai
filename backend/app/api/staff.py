@@ -7,7 +7,7 @@ from app.database import get_db
 from app.models.staff import Staff
 from app.schemas.staff import StaffCreate, StaffUpdate, StaffOut
 from app.cache import invalidate_cache
-from app.security import hash_password, encrypt_password_for_admin, decrypt_password_for_admin, PBKDF2_PREFIX
+from app.security import hash_password, verify_password, encrypt_password_for_admin, decrypt_password_for_admin, PBKDF2_PREFIX
 from app.api.deps import get_current_user, require_permission, check_any_permission, is_admin_user, is_admin_or_manager
 
 router = APIRouter(prefix="/staff", tags=["Staff"])
@@ -274,11 +274,15 @@ async def reveal_staff_password(
     if not staff_member:
         raise HTTPException(status_code=404, detail="Staff member not found")
 
-    revealed = decrypt_password_for_admin(getattr(staff_member, "encrypted_password", None))
-    if not revealed and staff_member.password and staff_member.password.strip():
-        stored = staff_member.password.strip()
-        if not stored.startswith(PBKDF2_PREFIX):
-            revealed = stored
+    revealed = None
+    stored = (staff_member.password or "").strip()
+    if stored and not stored.startswith(PBKDF2_PREFIX):
+        # Legacy plaintext password is the source of truth verified by /auth/login
+        revealed = stored
+    else:
+        candidate = decrypt_password_for_admin(getattr(staff_member, "encrypted_password", None))
+        if candidate and verify_password(candidate, stored)[0]:
+            revealed = candidate
 
     return {
         "id": staff_member.id,

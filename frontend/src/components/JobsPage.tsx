@@ -2504,7 +2504,11 @@ export function JobsPage() {
                                 confirmText: 'Delete Job'
                               });
                               if (ok) {
-                                deleteJob(job.id);
+                                try {
+                                  await deleteJob(job.id);
+                                } catch (err: any) {
+                                  alert(err?.message || 'Failed to delete job.');
+                                }
                               }
                             }}
                             className="w-6 h-6 rounded bg-rose-50 text-rose-600 flex items-center justify-center hover:bg-rose-100 transition-colors cursor-pointer"

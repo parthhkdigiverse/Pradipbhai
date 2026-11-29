@@ -285,18 +285,20 @@ export function DailyProgressPage() {
     setVerifyModalOpen(true);
   };
 
-  const handleVerifySubmit = () => {
+  const handleVerifySubmit = async () => {
     if (!selectedRecord) return;
-    
-    updateDailyProgress(selectedRecord.id, {
-      verification_status: "Verified",
-      rating: currentRating,
-      manager_remarks: currentRemarks,
-      verified_by: currentUser?.name || (currentUserRole === 'Admin' ? 'Admin' : 'Manager')
-    });
-    
-    setVerifyModalOpen(false);
-    setSelectedRecord(null);
+    try {
+      await updateDailyProgress(selectedRecord.id, {
+        verification_status: "Verified",
+        rating: currentRating,
+        manager_remarks: currentRemarks,
+        verified_by: currentUser?.name || (currentUserRole === 'Admin' ? 'Admin' : 'Manager')
+      });
+      setVerifyModalOpen(false);
+      setSelectedRecord(null);
+    } catch (err: any) {
+      alert(err?.message || 'Failed to save report verification.');
+    }
   };
 
   const isSelfRecord = selectedRecord && (

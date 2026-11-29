@@ -1,5 +1,5 @@
-import React from 'react';
-import { Shield, Key, Check, X } from 'lucide-react';
+import React, { useState } from 'react';
+import { Shield, Key, Check, X, AlertCircle } from 'lucide-react';
 import { useData, DEFAULT_PERMISSIONS } from '../context/DataContext';
 
 const ROLES = ['Admin', 'Manager', 'Employee'];
@@ -29,6 +29,7 @@ const SYSTEM_PERMISSIONS = [
 
 export function PermissionsPage() {
   const { toggleRolePermission, rolePermissions, currentUserRole, hasPermission } = useData();
+  const [permError, setPermError] = useState<string | null>(null);
 
   // Read a role's permission directly from the merged default + DB role matrix
   const getRolePermission = (role: string, action: string): boolean => {
@@ -60,6 +61,21 @@ export function PermissionsPage() {
       </div>
 
       {/* RBAC Matrix Card */}
+      {permError && (
+        <div className="mb-4 px-4 py-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-sm font-medium flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />
+            <span>{permError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setPermError(null)}
+            className="text-rose-500 hover:text-rose-700 text-xs font-bold"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
       <div className="glass-panel border border-white/60 rounded-2xl shadow-xl shadow-primary/5 p-6 relative overflow-hidden bg-white/70">
         <div className="flex items-center gap-3 mb-6">
           <div className="w-9 h-9 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center border border-emerald-100">
@@ -96,7 +112,16 @@ export function PermissionsPage() {
                         return (
                           <td key={role} className="py-3.5 px-4 text-center">
                             <button
-                              onClick={() => canEdit && toggleRolePermission(role, action)}
+                              type="button"
+                              onClick={async () => {
+                                if (!canEdit) return;
+                                setPermError(null);
+                                try {
+                                  await toggleRolePermission(role, action);
+                                } catch (err: any) {
+                                  setPermError(err?.message || 'Failed to update permission on server.');
+                                }
+                              }}
                               disabled={!canEdit}
                               title={!canEdit ? 'No permission to edit' : (isAllowed ? 'Revoke' : 'Grant')}
                               className={`w-6 h-6 rounded flex items-center justify-center mx-auto transition-colors ${

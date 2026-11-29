@@ -496,7 +496,17 @@ export function SettingsPage() {
                 <div className="flex items-center justify-between">
                   <span className="text-sm font-semibold text-gray-700 truncate mr-2" title={duty.name}>{duty.name}</span>
                   {canChangeSettings && (
-                    <button onClick={() => deleteFieldDuty(duty.id)} className="text-red-400 hover:text-red-600 transition-colors shrink-0">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await deleteFieldDuty(duty.id);
+                        } catch (err: any) {
+                          alert(err?.message || 'Failed to delete field duty.');
+                        }
+                      }}
+                      className="text-red-400 hover:text-red-600 transition-colors shrink-0"
+                    >
                       <X className="w-4 h-4" />
                     </button>
                   )}
@@ -506,7 +516,13 @@ export function SettingsPage() {
                     type="checkbox" 
                     disabled={!canChangeSettings}
                     checked={duty.auto_logout !== false}
-                    onChange={(e) => updateFieldDuty(duty.id, { name: duty.name, auto_logout: e.target.checked })} 
+                    onChange={async (e) => {
+                      try {
+                        await updateFieldDuty(duty.id, { name: duty.name, auto_logout: e.target.checked });
+                      } catch (err: any) {
+                        alert(err?.message || 'Failed to update field duty.');
+                      }
+                    }}
                     className="w-3.5 h-3.5 text-primary rounded border-gray-300"
                   />
                   <span className="text-xs text-gray-500 font-medium">Auto Logout at End Time</span>
@@ -527,14 +543,19 @@ export function SettingsPage() {
                   id="new-duty-input"
                 />
                 <button 
-                  onClick={() => {
+                  type="button"
+                  onClick={async () => {
                     const input = document.getElementById('new-duty-input') as HTMLInputElement;
                     const checkbox = document.getElementById('new-duty-autologout') as HTMLInputElement;
                     const val = input.value.trim();
                     if (val) {
-                      addFieldDuty({ name: val, id: `fd-${Date.now()}`, auto_logout: checkbox.checked });
-                      input.value = '';
-                      checkbox.checked = true;
+                      try {
+                        await addFieldDuty({ name: val, id: `fd-${Date.now()}`, auto_logout: checkbox.checked });
+                        input.value = '';
+                        checkbox.checked = true;
+                      } catch (err: any) {
+                        alert(err?.message || 'Failed to add field duty.');
+                      }
                     }
                   }}
                   className="px-4 py-2 bg-primary text-white rounded-xl text-sm font-bold shadow-md hover:bg-primary/90 transition-colors"

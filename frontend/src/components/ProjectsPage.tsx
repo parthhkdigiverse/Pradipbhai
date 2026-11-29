@@ -167,12 +167,16 @@ export function ProjectsPage() {
         dataToSave.budget = '0';
       }
     }
-    if (editingClientIndex) {
-      await updateProject(editingClientIndex.clientId, editingClientIndex.projectIndex, dataToSave);
-    } else if (selectedClientId) {
-      await addProject(selectedClientId, dataToSave);
+    try {
+      if (editingClientIndex) {
+        await updateProject(editingClientIndex.clientId, editingClientIndex.projectIndex, dataToSave);
+      } else if (selectedClientId) {
+        await addProject(selectedClientId, dataToSave);
+      }
+      handleCloseProjectModal();
+    } catch (err: any) {
+      alert(err?.message || 'Failed to save project.');
     }
-    handleCloseProjectModal();
   };
 
   const handleDeleteProject = async (proj: any) => {
@@ -186,7 +190,11 @@ export function ProjectsPage() {
       confirmText: 'Delete Project'
     });
     if (ok) {
-      await deleteProject(proj.id || proj.name, proj.clientId);
+      try {
+        await deleteProject(proj.id || proj.name, proj.clientId);
+      } catch (err: any) {
+        alert(err?.message || 'Failed to delete project.');
+      }
     }
   };
 
