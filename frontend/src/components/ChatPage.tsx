@@ -142,7 +142,9 @@ export function ChatPage() {
         return true;
       })
       .map((s: any) => {
-        const summary = contactSummaries[s.id] || (s.id === 'emp-admin' ? contactSummaries['super-admin'] : null);
+        const summary =
+          contactSummaries[s.id] ||
+          (s.id === 'emp-admin' ? contactSummaries['super-admin'] : (s.id === 'super-admin' ? contactSummaries['emp-admin'] : null));
         return {
           id: s.id,
           name: s.name,
@@ -211,9 +213,64 @@ export function ChatPage() {
     c.name.toLowerCase().includes(searchQuery.toLowerCase())
   );
 
-  const showToast = (msg: string) => {
+  const [toastType, setToastType] = useState<'success' | 'error'>('success');
+  const showToast = (msg: string, kind: 'success' | 'error' = 'success') => {
+    setToastType(kind);
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 2500);
+    setTimeout(() => setToastMessage(null), 3000);
+  };
+
+  // Sync active contact thread globally so DataContext suppresses unread bumps while focused on it
+  useEffect(() => {
+    if (activeContactId) {
+      (window as any).__activeChatThread = {
+        contactId: activeContactId,
+        email: activeContact?.email || '',
+      };
+    } else {
+      delete (window as any).__activeChatThread;
+    }
+    return () => {
+      delete (window as any).__activeChatThread;
+    };
+  }, [activeContactId, activeContact?.email]);
+
+  const updateMessagesForKey = (
+    targetKey: string | number,
+    updater: (list: Message[]) => Message[]
+  ) => {
+    const keyStr = String(targetKey);
+    setMessages(prev => {
+      const currentList =
+        prev[keyStr] ||
+        (keyStr === 'emp-admin' ? prev['super-admin'] : (keyStr === 'super-admin' ? prev['emp-admin'] : undefined)) ||
+        [];
+      const updated = updater(currentList);
+      const next: Record<string, Message[]> = { ...prev, [keyStr]: updated };
+      if (keyStr === 'emp-admin') next['super-admin'] = updated;
+      if (keyStr === 'super-admin') next['emp-admin'] = updated;
+      return next;
+    });
+  };
+
+  const updateSummaryForKey = (
+    targetKey: string | number,
+    summary: { lastMessage: string; time: string; createdAt?: string; sender?: string; unread?: number } | undefined
+  ) => {
+    const keyStr = String(targetKey);
+    setContactSummaries(prev => {
+      const next = { ...prev };
+      if (summary === undefined) {
+        delete next[keyStr];
+        if (keyStr === 'emp-admin') delete next['super-admin'];
+        if (keyStr === 'super-admin') delete next['emp-admin'];
+      } else {
+        next[keyStr] = summary;
+        if (keyStr === 'emp-admin') next['super-admin'] = summary;
+        if (keyStr === 'super-admin') next['emp-admin'] = summary;
+      }
+      return next;
+    });
   };
 
   const scrollToBottom = () => {
@@ -284,14 +341,21 @@ export function ChatPage() {
         const data = await res.json();
         if (Array.isArray(data)) {
           setMessages(prev => {
-            const existing = prev[contactId] || [];
+            const keyStr = String(contactId);
+            const existing =
+              prev[keyStr] ||
+              (keyStr === 'emp-admin' ? prev['super-admin'] : (keyStr === 'super-admin' ? prev['emp-admin'] : undefined)) ||
+              [];
             const remoteIds = new Set(data.map((m: any) => m.id));
             const inFlight = existing.filter(m => typeof m.id === 'number' && !remoteIds.has(m.id));
             const merged = [...data, ...inFlight];
             if (areMessageListsEqual(existing, merged)) {
               return prev;
             }
-            return { ...prev, [contactId]: merged };
+            const next: Record<string, Message[]> = { ...prev, [keyStr]: merged };
+            if (keyStr === 'emp-admin') next['super-admin'] = merged;
+            if (keyStr === 'super-admin') next['emp-admin'] = merged;
+            return next;
           });
         }
       }
@@ -314,11 +378,17 @@ export function ChatPage() {
     fetchRecentSummaries();
     const onFocus = () => {
       fetchRecentSummaries();
-      if (refreshGlobalUnread) refreshGlobalUnread();
+      if (activeContactId) {
+        fetch(`/api/chat/${activeContactId}/read`, { method: 'POST', headers: getAuthHeaders() })
+          .then(() => { if (refreshGlobalUnread) refreshGlobalUnread(); })
+          .catch(() => {});
+      } else if (refreshGlobalUnread) {
+        refreshGlobalUnread();
+      }
     };
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
-  }, [refreshGlobalUnread]);
+  }, [refreshGlobalUnread, activeContactId]);
 
   // Request desktop notification permission on chat load
   useEffect(() => {
@@ -383,19 +453,23 @@ export function ChatPage() {
           const nowIso = effectiveMessage.createdAt || new Date().toISOString();
           const nowTime = effectiveMessage.time || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
-          setContactSummaries(prev => ({
-            ...prev,
-            [targetKey]: {
+          setContactSummaries(prev => {
+            const updatedSummary = {
               lastMessage: effectiveMessage.text || (effectiveMessage.attachment ? `📎 Attachment: ${effectiveMessage.attachment.name}` : 'Message'),
               time: nowTime,
               createdAt: nowIso,
               sender: effectiveMessage.sender || 'them',
               unread: isViewingThis ? 0 : (prev[targetKey]?.unread || 0) + (effectiveMessage.sender === 'them' ? 1 : 0)
-            }
-          }));
+            };
+            const next = { ...prev, [targetKey]: updatedSummary };
+            if (targetKey === 'emp-admin') next['super-admin'] = updatedSummary;
+            if (targetKey === 'super-admin') next['emp-admin'] = updatedSummary;
+            return next;
+          });
 
-          // Mark incoming message read immediately and send receipt without re-fetching full history
-          if (isViewingThis && message.sender === 'them') {
+          // Mark incoming message read immediately when focused and viewing that thread
+          const isWindowFocused = typeof document === 'undefined' || (document.visibilityState === 'visible' && document.hasFocus());
+          if (isViewingThis && message.sender === 'them' && isWindowFocused) {
             fetch(`/api/chat/${activeContactId}/read`, { method: 'POST', headers: getAuthHeaders() })
               .then(() => { if (refreshGlobalUnread) refreshGlobalUnread(); })
               .catch(() => {});
@@ -445,32 +519,39 @@ export function ChatPage() {
     if ((!messageText.trim() && pendingAttachments.length === 0) || !activeContactId) return;
 
     if (editingMsgId !== null) {
-      // Edit existing message
-      setMessages(prev => ({
-        ...prev,
-        [activeContactId]: (prev[activeContactId] || []).map(m => 
-          m.id === editingMsgId ? { ...m, text: messageText, isEdited: true } : m
-        )
-      }));
+      const targetKey = String(activeContactId);
+      const prevMessagesSnapshot = [...rawMessages];
+      const nextText = messageText;
+      updateMessagesForKey(targetKey, list =>
+        list.map(m => (m.id === editingMsgId ? { ...m, text: nextText, isEdited: true } : m))
+      );
       try {
-        await fetch(`/api/chat/message/${editingMsgId}`, {
+        const res = await fetch(`/api/chat/message/${editingMsgId}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-          body: JSON.stringify({ text: messageText })
+          body: JSON.stringify({ text: nextText })
         });
-      } catch (err) {
+        if (!res.ok) {
+          const errData = await res.json().catch(() => null);
+          throw new Error(errData?.detail || `HTTP ${res.status}`);
+        }
+        setEditingMsgId(null);
+        setMessageText("");
+        showToast("Message edited");
+      } catch (err: any) {
         console.warn("Failed to edit chat message:", err);
+        updateMessagesForKey(targetKey, () => prevMessagesSnapshot);
+        showToast(err?.message ? `Edit failed: ${err.message}` : "Failed to edit message", "error");
       }
-      setEditingMsgId(null);
-      setMessageText("");
-      showToast("Message edited");
       return;
     }
 
     const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const attachmentsToSend: (Attachment | null)[] = pendingAttachments.length > 0 ? pendingAttachments : [null];
-    const targetContactId = activeContactId;
+    const targetContactId = String(activeContactId);
+    const prevSummarySnapshot = contactSummaries[targetContactId];
     const textToSend = messageText;
+    const attachmentsBackup = [...pendingAttachments];
     const replyPayload = replyingTo ? {
       id: replyingTo.id,
       text: replyingTo.text || (replyingTo.attachment ? `[${replyingTo.attachment.type}] ${replyingTo.attachment.name}` : ""),
@@ -500,21 +581,14 @@ export function ChatPage() {
         createdAt: nowIso,
       };
 
-      setMessages(prev => ({
-        ...prev,
-        [targetContactId]: [...(prev[targetContactId] || []), tempMsg]
-      }));
-
-      setContactSummaries(prev => ({
-        ...prev,
-        [targetContactId]: {
-          lastMessage: payload.text || (att ? `📎 Attachment: ${att.name}` : 'Message'),
-          time: timeStr,
-          createdAt: nowIso,
-          sender: 'me',
-          unread: 0
-        }
-      }));
+      updateMessagesForKey(targetContactId, list => [...list, tempMsg]);
+      updateSummaryForKey(targetContactId, {
+        lastMessage: payload.text || (att ? `📎 Attachment: ${att.name}` : 'Message'),
+        time: timeStr,
+        createdAt: nowIso,
+        sender: 'me',
+        unread: 0
+      });
 
       try {
         const res = await fetch(`/api/chat/${targetContactId}`, {
@@ -522,24 +596,28 @@ export function ChatPage() {
           headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
           body: JSON.stringify(payload)
         });
-        if (res.ok) {
-          const result = await res.json();
-          setMessages(prev => {
-            const currentList = prev[targetContactId] || [];
-            if (currentList.some(m => m.id === result.id)) {
-              return { ...prev, [targetContactId]: currentList.filter(m => m.id !== tempMsg.id) };
-            }
-            return { ...prev, [targetContactId]: currentList.map(m => m.id === tempMsg.id ? result : m) };
-          });
-        } else {
-          throw new Error(`HTTP ${res.status}`);
+        if (!res.ok) {
+          const errData = await res.json().catch(() => null);
+          throw new Error(errData?.detail || `HTTP ${res.status}`);
         }
-      } catch (err) {
+        const result = await res.json();
+        updateMessagesForKey(targetContactId, currentList => {
+          if (currentList.some(m => m.id === result.id)) {
+            return currentList.filter(m => m.id !== tempMsg.id);
+          }
+          return currentList.map(m => (m.id === tempMsg.id ? result : m));
+        });
+      } catch (err: any) {
         console.warn("Failed to send chat message:", err);
-        setMessages(prev => ({
-          ...prev,
-          [targetContactId]: (prev[targetContactId] || []).filter(m => m.id !== tempMsg.id)
-        }));
+        updateMessagesForKey(targetContactId, list => list.filter(m => m.id !== tempMsg.id));
+        updateSummaryForKey(targetContactId, prevSummarySnapshot);
+        if (idx === 0 && textToSend) {
+          setMessageText(prev => prev || textToSend);
+        }
+        if (att && attachmentsBackup[idx]) {
+          setPendingAttachments(prev => [...prev, attachmentsBackup[idx]]);
+        }
+        showToast(err?.message ? `Send failed: ${err.message}` : "Failed to send message", "error");
       }
     }
   };
@@ -557,11 +635,29 @@ export function ChatPage() {
     setIsDragging(false);
   };
 
+  const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024; // 5 MB limit per file
+
   const processFiles = (files: FileList | File[]) => {
     const fileArray = Array.from(files);
-    fileArray.forEach(file => {
+    const rejected: string[] = [];
+    const validFiles = fileArray.filter(file => {
+      if (file.size > MAX_ATTACHMENT_BYTES) {
+        rejected.push(file.name);
+        return false;
+      }
+      return true;
+    });
+
+    if (rejected.length > 0) {
+      showToast(`Skipped ${rejected.join(', ')}: exceeds 5 MB limit`, 'error');
+    }
+
+    let loadedCount = 0;
+    validFiles.forEach(file => {
       const isImg = file.type.startsWith('image/');
-      const sizeMb = (file.size / (1024 * 1024)).toFixed(1) + ' MB';
+      const sizeMb = file.size < 1024 * 1024
+        ? `${Math.max(1, Math.round(file.size / 1024))} KB`
+        : `${(file.size / (1024 * 1024)).toFixed(1)} MB`;
       
       const reader = new FileReader();
       reader.onload = (e) => {
@@ -576,11 +672,17 @@ export function ChatPage() {
               size: sizeMb
             }
           ]);
+          loadedCount++;
+          if (loadedCount === validFiles.length && rejected.length === 0) {
+            showToast(`Added ${loadedCount} attachment(s)`);
+          }
         }
+      };
+      reader.onerror = () => {
+        showToast(`Failed to read attachment "${file.name}"`, 'error');
       };
       reader.readAsDataURL(file);
     });
-    showToast(`Added ${fileArray.length} attachment(s)`);
   };
 
   const handleDrop = (e: React.DragEvent) => {
@@ -619,53 +721,66 @@ export function ChatPage() {
   // Delete Message
   const handleDeleteMessage = async (msgId: number | string) => {
     if (!activeContactId) return;
-    setMessages(prev => ({
-      ...prev,
-      [activeContactId]: (prev[activeContactId] || []).filter(m => m.id !== msgId)
-    }));
-    try {
-      await fetch(`/api/chat/message/${msgId}`, { method: 'DELETE', headers: getAuthHeaders() });
-    } catch (err) {
-      console.warn("Failed to delete chat message:", err);
-    }
-    showToast("Message deleted");
+    const targetKey = String(activeContactId);
+    const prevMessagesSnapshot = [...rawMessages];
+    updateMessagesForKey(targetKey, list => list.filter(m => m.id !== msgId));
     setActiveMenuMsgId(null);
+    try {
+      const res = await fetch(`/api/chat/message/${msgId}`, { method: 'DELETE', headers: getAuthHeaders() });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => null);
+        throw new Error(errData?.detail || `HTTP ${res.status}`);
+      }
+      showToast("Message deleted");
+    } catch (err: any) {
+      console.warn("Failed to delete chat message:", err);
+      updateMessagesForKey(targetKey, () => prevMessagesSnapshot);
+      showToast(err?.message ? `Delete failed: ${err.message}` : "Failed to delete message", "error");
+    }
   };
 
   // Toggle Starred
   const handleToggleStar = async (msgId: number | string) => {
     if (!activeContactId) return;
-    const targetMsg = (messages[activeContactId] || []).find(m => m.id === msgId);
-    const newStarState = targetMsg ? !targetMsg.isStarred : true;
+    const targetKey = String(activeContactId);
+    const targetMsg = rawMessages.find(m => m.id === msgId);
+    const prevStarState = Boolean(targetMsg?.isStarred);
+    const newStarState = !prevStarState;
 
-    setMessages(prev => ({
-      ...prev,
-      [activeContactId]: (prev[activeContactId] || []).map(m => 
-        m.id === msgId ? { ...m, isStarred: newStarState } : m
-      )
-    }));
+    updateMessagesForKey(targetKey, list =>
+      list.map(m => (m.id === msgId ? { ...m, isStarred: newStarState } : m))
+    );
+    setActiveMenuMsgId(null);
     try {
-      await fetch(`/api/chat/message/${msgId}`, {
+      const res = await fetch(`/api/chat/message/${msgId}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
         body: JSON.stringify({ isStarred: newStarState })
       });
-    } catch (err) {
+      if (!res.ok) {
+        const errData = await res.json().catch(() => null);
+        throw new Error(errData?.detail || `HTTP ${res.status}`);
+      }
+      showToast("Updated starred status");
+    } catch (err: any) {
       console.warn("Failed to star chat message:", err);
+      updateMessagesForKey(targetKey, list =>
+        list.map(m => (m.id === msgId ? { ...m, isStarred: prevStarState } : m))
+      );
+      showToast(err?.message ? `Star update failed: ${err.message}` : "Failed to update star status", "error");
     }
-    showToast("Updated starred status");
-    setActiveMenuMsgId(null);
   };
 
   // React to Message (persisted to backend & synced via WebSocket)
   const handleAddReaction = async (msgId: string | number, emoji: string) => {
     if (!activeContactId) return;
+    const targetKey = String(activeContactId);
     const reactorKey = currentUser?.name || currentUserId || 'me';
-    const targetList = messages[activeContactId] || rawMessages;
-    const targetMsg = targetList.find(m => m.id === msgId);
+    const targetMsg = rawMessages.find(m => m.id === msgId);
     if (!targetMsg) return;
 
-    const currentReactions = { ...(targetMsg.reactions || {}) };
+    const prevReactions = targetMsg.reactions || {};
+    const currentReactions = { ...prevReactions };
     const users = currentReactions[emoji] || [];
     if (users.includes(reactorKey) || users.includes('me')) {
       currentReactions[emoji] = users.filter(u => u !== reactorKey && u !== 'me');
@@ -674,23 +789,27 @@ export function ChatPage() {
       currentReactions[emoji] = [...users, reactorKey];
     }
 
-    setMessages(prev => ({
-      ...prev,
-      [activeContactId]: (prev[activeContactId] || []).map(m =>
-        m.id === msgId ? { ...m, reactions: currentReactions } : m
-      )
-    }));
+    updateMessagesForKey(targetKey, list =>
+      list.map(m => (m.id === msgId ? { ...m, reactions: currentReactions } : m))
+    );
     setActiveMenuMsgId(null);
 
     if (typeof msgId === 'string') {
       try {
-        await fetch(`/api/chat/message/${msgId}`, {
+        const res = await fetch(`/api/chat/message/${msgId}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
           body: JSON.stringify({ reactions: currentReactions })
         });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
       } catch (err) {
         console.warn("Failed to persist chat reaction:", err);
+        updateMessagesForKey(targetKey, list =>
+          list.map(m => (m.id === msgId ? { ...m, reactions: prevReactions } : m))
+        );
+        showToast("Failed to update reaction", "error");
       }
     }
   };
@@ -710,8 +829,10 @@ export function ChatPage() {
       
       {/* Toast Notification */}
       {toastMessage && (
-        <div className="fixed top-20 right-10 bg-gray-900/90 text-white px-4 py-2.5 rounded-xl shadow-xl z-50 text-xs font-semibold flex items-center gap-2 animate-in fade-in slide-in-from-top-3 backdrop-blur-md">
-          <Check className="w-4 h-4 text-emerald-400" />
+        <div className={`fixed top-20 right-10 px-4 py-2.5 rounded-xl shadow-xl z-50 text-xs font-semibold flex items-center gap-2 animate-in fade-in slide-in-from-top-3 backdrop-blur-md ${
+          toastType === 'error' ? 'bg-rose-700/95 text-white' : 'bg-gray-900/90 text-white'
+        }`}>
+          <Check className={`w-4 h-4 ${toastType === 'error' ? 'text-rose-200' : 'text-emerald-400'}`} />
           <span>{toastMessage}</span>
         </div>
       )}

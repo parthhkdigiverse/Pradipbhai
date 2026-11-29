@@ -1303,9 +1303,30 @@ export function DataProvider({ children }: { children: ReactNode }) {
               }
             }
 
-            // Chat message: update unread count and trigger notification
+            // Chat message: update unread count and trigger notification only if not actively viewing focused thread
             if (data.type === 'new_message' && data.message) {
-              if (data.message.sender === 'them') {
+              const activeThread = (window as any).__activeChatThread;
+              const isTabFocused = typeof document !== 'undefined' && document.visibilityState === 'visible' && document.hasFocus();
+              const msgCid = String(data.contactId || '').trim().toLowerCase();
+              const altCids = Array.isArray(data.altContactIds)
+                ? data.altContactIds.map((x: any) => String(x || '').trim().toLowerCase())
+                : [];
+              const activeCid = activeThread?.contactId ? String(activeThread.contactId).trim().toLowerCase() : '';
+              const activeEmail = activeThread?.email ? String(activeThread.email).trim().toLowerCase() : '';
+              const isViewingActiveThread = Boolean(
+                isTabFocused &&
+                activeCid &&
+                (msgCid === activeCid ||
+                  altCids.includes(activeCid) ||
+                  (activeEmail && (msgCid === activeEmail || altCids.includes(activeEmail))) ||
+                  ((activeCid === 'emp-admin' || activeCid === 'super-admin') &&
+                    (msgCid === 'emp-admin' ||
+                      msgCid === 'super-admin' ||
+                      altCids.includes('emp-admin') ||
+                      altCids.includes('super-admin'))))
+              );
+
+              if (data.message.sender === 'them' && !isViewingActiveThread) {
                 setUnreadChatCount(prev => prev + 1);
 
                 // Desktop notification & taskbar alert
