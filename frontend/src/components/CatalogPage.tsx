@@ -42,11 +42,11 @@ export function CatalogPage() {
       const matchSearch = (p.name && p.name.toLowerCase().includes(sLower)) || 
                           (p.description && p.description.toLowerCase().includes(sLower)) ||
                           (p.type && p.type.toLowerCase().includes(sLower)) ||
-                          (!isEmployee && p.price && p.price.toString().includes(sLower));
+                          (!isEmployee && p.price !== undefined && p.price !== null && p.price.toString().includes(sLower));
       const matchType = filterType === 'All' || p.type === filterType;
       return matchSearch && matchType;
     });
-  }, [products, searchTerm, filterType]);
+  }, [products, searchTerm, filterType, isEmployee]);
 
   const paginatedProducts = useMemo(() => {
     const start = (currentPage - 1) * itemsPerPage;
@@ -58,11 +58,11 @@ export function CatalogPage() {
     if (product) {
       setEditingId(product.id);
       setFormData({
-        name: product.name,
+        name: product.name || '',
         description: product.description || '',
         type: product.type || 'Designing',
         price: (!isEmployee && product.price !== undefined && product.price !== null) ? String(product.price) : '',
-        estimatedTime: (product.estimated_time || product.estimatedTime) !== undefined && (product.estimated_time || product.estimatedTime) !== null ? String(product.estimated_time || product.estimatedTime) : '',
+        estimatedTime: (product.estimated_time ?? product.estimatedTime) !== undefined && (product.estimated_time ?? product.estimatedTime) !== null ? String(product.estimated_time ?? product.estimatedTime) : '',
         estimatedTimeUnit: product.estimated_time_unit || product.estimatedTimeUnit || 'Hours'
       });
     } else {
@@ -132,7 +132,11 @@ export function CatalogPage() {
       confirmText: 'Delete Product'
     });
     if (ok) {
-      deleteProduct(id);
+      try {
+        await deleteProduct(id);
+      } catch (err: any) {
+        alert(err?.message || 'Failed to delete product. Please try again.');
+      }
     }
   };
 
@@ -276,7 +280,7 @@ export function CatalogPage() {
                 ))
               ) : (
                 <tr>
-                  <td colSpan={7} className="py-12 text-center text-gray-500">
+                  <td colSpan={isEmployee ? 6 : 7} className="py-12 text-center text-gray-500">
                     No products found.
                   </td>
                 </tr>

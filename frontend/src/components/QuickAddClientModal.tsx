@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { X, UserPlus, Building2, User, Mail, Phone, Loader2 } from 'lucide-react';
+import { X, UserPlus, Building2, User, Mail, Phone, Loader2, AlertCircle } from 'lucide-react';
 import { useData } from '../context/DataContext';
 
 interface QuickAddClientModalProps {
@@ -18,6 +18,7 @@ export const QuickAddClientModal: React.FC<QuickAddClientModalProps> = ({
 }) => {
   const { addClient } = useData();
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [errorMessage, setErrorMessage] = useState('');
   const [formData, setFormData] = useState({
     company: '',
     contact: '',
@@ -36,6 +37,7 @@ export const QuickAddClientModal: React.FC<QuickAddClientModalProps> = ({
         trafficLight: 'Green'
       });
       setIsSubmitting(false);
+      setErrorMessage('');
     }
   }, [isOpen, initialName]);
 
@@ -46,6 +48,7 @@ export const QuickAddClientModal: React.FC<QuickAddClientModalProps> = ({
     e.stopPropagation();
     if (!formData.company.trim() || isSubmitting) return;
 
+    setErrorMessage('');
     setIsSubmitting(true);
     try {
       const newClient = await addClient({
@@ -61,8 +64,9 @@ export const QuickAddClientModal: React.FC<QuickAddClientModalProps> = ({
         onClientCreated(newClient);
       }
       onClose();
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error adding client:', err);
+      setErrorMessage(err?.message || 'Failed to add client. Please try again.');
     } finally {
       setIsSubmitting(false);
     }
@@ -82,6 +86,12 @@ export const QuickAddClientModal: React.FC<QuickAddClientModalProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} className="p-4 sm:p-6 space-y-4 overflow-y-auto flex-1">
+          {errorMessage && (
+            <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs font-bold text-rose-700 flex items-center gap-2 animate-in fade-in">
+              <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />
+              <span>{errorMessage}</span>
+            </div>
+          )}
           <div>
             <label className="text-xs font-bold text-gray-600 uppercase tracking-wider block mb-1">
               Company / Client Name <span className="text-rose-500">*</span>

@@ -1,5 +1,5 @@
 import { useState, useMemo } from 'react';
-import { Plus, Search, Edit, X, UserCheck, IndianRupee, Mail, Phone, Calendar, Eye, EyeOff, Trash2, Shield, Sparkles, RotateCcw, Clock } from 'lucide-react';
+import { Plus, Search, Edit, X, UserCheck, IndianRupee, Mail, Phone, Calendar, Eye, EyeOff, Trash2, Shield, Sparkles, RotateCcw, Clock, AlertCircle } from 'lucide-react';
 import { useData } from '../context/DataContext';
 import { useConfirm } from '../context/ConfirmContext';
 import { SearchableSelect } from './SearchableSelect';
@@ -59,6 +59,7 @@ export function StaffPage() {
   };
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingStaffId, setEditingStaffId] = useState<string | null>(null);
+  const [modalError, setModalError] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [revealedPasswords, setRevealedPasswords] = useState<Record<string, string>>({});
   const [loadingRevealId, setLoadingRevealId] = useState<string | null>(null);
@@ -124,12 +125,13 @@ export function StaffPage() {
   });
 
   const uniqueRoles = useMemo(() => {
-    return Array.from(new Set([...ROLES, ...staff.map(s => s.role)]));
+    return Array.from(new Set([...ROLES, ...staff.map(s => s.role).filter(Boolean)]));
   }, [staff]);
 
   const filteredStaff = useMemo(() => {
+    const query = searchTerm.toLowerCase();
     return staff.filter(s => {
-      const matchSearch = s.name.toLowerCase().includes(searchTerm.toLowerCase()) || s.email.toLowerCase().includes(searchTerm.toLowerCase());
+      const matchSearch = (s.name || '').toLowerCase().includes(query) || (s.email || '').toLowerCase().includes(query);
       const matchStatus = filterStatus === 'All' || s.status === filterStatus;
       const matchRole = filterRole === 'All' || s.role === filterRole;
       
@@ -159,13 +161,13 @@ export function StaffPage() {
           parsedPerms = rawPerms;
         }
         setFormData({
-          name: emp.name,
+          name: emp.name || '',
           role: emp.role || 'Employee',
-          email: emp.email,
-          phone: emp.phone,
-          status: emp.status,
-          joinDate: emp.joinDate,
-          baseSalary: emp.baseSalary?.toString() || '',
+          email: emp.email || '',
+          phone: emp.phone || '',
+          status: emp.status || 'Active',
+          joinDate: emp.joinDate || new Date().toISOString().split('T')[0],
+          baseSalary: emp.baseSalary !== undefined && emp.baseSalary !== null ? emp.baseSalary.toString() : '',
           password: '',
           officeStartTime: emp.officeStartTime || (emp as any).office_start_time || '',
           officeEndTime: (emp as any).officeEndTime || (emp as any).office_end_time || '',
@@ -189,21 +191,24 @@ export function StaffPage() {
       });
       setEditingStaffId(null);
     }
+    setModalError('');
     setIsModalOpen(true);
   };
 
   const handleCloseModal = () => {
     setIsModalOpen(false);
     setEditingStaffId(null);
+    setModalError('');
   };
 
   const handleSaveStaff = async (e: React.FormEvent) => {
     e.preventDefault();
+    setModalError('');
     const { password: rawPassword, ...rest } = formData;
     const trimmedPassword = rawPassword.trim();
 
     if (!editingStaffId && !trimmedPassword) {
-      alert('Please set a login password for the new staff member.');
+      setModalError('Please set a login password for the new staff member.');
       return;
     }
 
@@ -213,19 +218,23 @@ export function StaffPage() {
       ...(trimmedPassword ? { password: trimmedPassword } : {})
     };
 
-    if (editingStaffId) {
-      await updateStaff(editingStaffId, staffData);
-      if (trimmedPassword) {
-        setRevealedPasswords(prev => {
-          const next = { ...prev };
-          delete next[editingStaffId];
-          return next;
-        });
+    try {
+      if (editingStaffId) {
+        await updateStaff(editingStaffId, staffData);
+        if (trimmedPassword) {
+          setRevealedPasswords(prev => {
+            const next = { ...prev };
+            delete next[editingStaffId];
+            return next;
+          });
+        }
+      } else {
+        await addStaff(staffData);
       }
-    } else {
-      await addStaff(staffData);
+      handleCloseModal();
+    } catch (err: any) {
+      setModalError(err?.message || 'Failed to save staff member. Please try again.');
     }
-    handleCloseModal();
   };
 
   const getStatusBadge = (emp: any) => {
@@ -241,9 +250,13 @@ export function StaffPage() {
     return (
       <select 
         value={status} 
-        onChange={(e) => {
+        onChange={async (e) => {
           const newStatus = e.target.value;
-          updateStaff(emp.id, { status: newStatus });
+          try {
+            await updateStaff(emp.id, { status: newStatus });
+          } catch (err: any) {
+            alert(err?.message || 'Failed to update staff status.');
+          }
         }}
         onClick={(e) => e.stopPropagation()}
         className={`${colorClass} px-2 py-1 rounded text-[10px] font-bold border uppercase tracking-wide focus:outline-none cursor-pointer appearance-none pr-5 relative text-center`}
@@ -391,7 +404,7 @@ export function StaffPage() {
                     <td className="py-4 px-6">
                       <span className="font-bold text-emerald-700 flex items-center">
                         <IndianRupee className="w-3 h-3 mr-0.5" />
-                        {emp.baseSalary.toLocaleString()}
+                        {Number(emp.baseSalary ?? 0).toLocaleString()}
                       </span>
                     </td>
                     <td className="py-4 px-6">
@@ -445,7 +458,11 @@ export function StaffPage() {
                                   confirmText: 'Delete Staff'
                                 });
                                 if (ok) {
-                                  deleteStaff(emp.id);
+                                  try {
+                                    await deleteStaff(emp.id);
+                                  } catch (err: any) {
+                                    alert(err?.message || 'Failed to delete staff member.');
+                                  }
                                 }
                               }}
                               className="w-8 h-8 rounded-lg bg-rose-50 text-rose-600 flex items-center justify-center hover:bg-rose-100 hover:text-rose-700 transition-colors opacity-0 group-hover:opacity-100 cursor-pointer"
@@ -489,6 +506,12 @@ export function StaffPage() {
             
             <form onSubmit={handleSaveStaff} className="flex flex-col overflow-hidden flex-1">
               <div className="p-5 space-y-4 overflow-y-auto">
+                {modalError && (
+                  <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs font-bold text-rose-700 flex items-center gap-2 animate-in fade-in">
+                    <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />
+                    <span>{modalError}</span>
+                  </div>
+                )}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="sm:col-span-2">
                     <label className="text-xs font-semibold text-gray-600 uppercase tracking-wider mb-1 block">Full Name <span className="text-rose-500">*</span></label>

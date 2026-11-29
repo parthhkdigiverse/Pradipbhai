@@ -35,8 +35,8 @@ export function VendorsPage() {
   const filteredVendors = useMemo(() => {
     return vendors.filter(v => {
       const sLower = searchTerm.toLowerCase();
-      const matchSearch = v.name.toLowerCase().includes(sLower) || 
-                          v.description.toLowerCase().includes(sLower) ||
+      const matchSearch = (v.name || '').toLowerCase().includes(sLower) || 
+                          (v.description || '').toLowerCase().includes(sLower) ||
                           (v.category && v.category.toLowerCase().includes(sLower));
       const category = v.category || 'Printer';
       const matchCategory = filterCategory === 'All' || category === filterCategory;
@@ -55,8 +55,8 @@ export function VendorsPage() {
       const v = vendors.find(x => x.id === vendorId);
       if (v) {
         setFormData({
-          name: v.name,
-          description: v.description,
+          name: v.name || '',
+          description: v.description || '',
           category: v.category || 'Printer'
         });
         setEditingVendorId(vendorId);
@@ -128,7 +128,11 @@ export function VendorsPage() {
       confirmText: 'Delete Vendor'
     });
     if (ok) {
-      await deleteVendor(id);
+      try {
+        await deleteVendor(id);
+      } catch (err: any) {
+        alert(err?.message || 'Failed to delete vendor. Please try again.');
+      }
     }
   };
 

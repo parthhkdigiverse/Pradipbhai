@@ -1524,19 +1524,13 @@ export function DataProvider({ children }: { children: ReactNode }) {
       const norm = normalizeClient(data || payload);
       setClients(prev => {
         const next = [norm, ...prev.filter(c => c.id !== norm.id)];
-        try { localStorage.setItem('cache_clients', JSON.stringify(next)); } catch {}
+        saveCache('cache_clients', next);
         return next;
       });
       return norm;
     } catch (err) {
-      console.warn('[addClient] Server save failed or offline, caching locally:', err);
-      const norm = normalizeClient(payload);
-      setClients(prev => {
-        const next = [norm, ...prev.filter(c => c.id !== norm.id)];
-        try { localStorage.setItem('cache_clients', JSON.stringify(next)); } catch {}
-        return next;
-      });
-      return norm;
+      console.warn('[addClient] Failed to save client via API:', err);
+      throw err;
     }
   };
 
@@ -1546,26 +1540,26 @@ export function DataProvider({ children }: { children: ReactNode }) {
       const norm = normalizeClient(data);
       setClients(prev => {
         const next = prev.map(c => c.id === id ? norm : c);
-        try { localStorage.setItem('cache_clients', JSON.stringify(next)); } catch {}
+        saveCache('cache_clients', next);
         return next;
       });
       return norm;
-    } catch {
-      setClients(prev => {
-        const next = prev.map(c => c.id === id ? normalizeClient({ ...c, ...updateData }) : c);
-        try { localStorage.setItem('cache_clients', JSON.stringify(next)); } catch {}
-        return next;
-      });
+    } catch (err) {
+      console.warn('[updateClient] Failed to update client via API:', err);
+      throw err;
     }
   };
 
   const deleteClient = async (id: string) => {
-    try { await apiFetch(`${API_BASE_URL}/clients/${id}`, { method: 'DELETE' }); } catch (e) {
-      console.warn('Backend delete client error:', e);
+    try {
+      await apiFetch(`${API_BASE_URL}/clients/${id}`, { method: 'DELETE' });
+    } catch (err) {
+      console.warn('[deleteClient] Failed to delete client via API:', err);
+      throw err;
     }
     setClients(prev => {
       const next = prev.filter(c => c.id !== id);
-      try { localStorage.setItem('cache_clients', JSON.stringify(next)); } catch {}
+      saveCache('cache_clients', next);
       return next;
     });
   };
@@ -2021,9 +2015,9 @@ export function DataProvider({ children }: { children: ReactNode }) {
         return next;
       });
       return data;
-    } catch {
-      setStaff(prev => [staffData, ...prev]);
-      return staffData;
+    } catch (err) {
+      console.warn('[addStaff] Failed to create staff via API:', err);
+      throw err;
     }
   };
 
@@ -2041,14 +2035,19 @@ export function DataProvider({ children }: { children: ReactNode }) {
         return next;
       });
       return data;
-    } catch (err: any) {
-      if (err?.status >= 400) throw err;
-      setStaff(prev => prev.map(s => s.id === id ? { ...s, ...updateData } : s));
+    } catch (err) {
+      console.warn('[updateStaff] Failed to update staff via API:', err);
+      throw err;
     }
   };
 
   const deleteStaff = async (id: string) => {
-    try { await apiFetch(`${API_BASE_URL}/staff/${id}`, { method: 'DELETE' }); } catch {}
+    try {
+      await apiFetch(`${API_BASE_URL}/staff/${id}`, { method: 'DELETE' });
+    } catch (err) {
+      console.warn('[deleteStaff] Failed to delete staff via API:', err);
+      throw err;
+    }
     setStaff(prev => {
       const next = prev.filter(s => s.id !== id);
       saveCache('cache_staff', next);
@@ -2119,12 +2118,15 @@ export function DataProvider({ children }: { children: ReactNode }) {
       };
       const data = await apiFetch(`${API_BASE_URL}/products`, { method: 'POST', body: JSON.stringify(payload) });
       const norm = normalizeProduct(data || payload);
-      setProducts(prev => [norm, ...prev]);
+      setProducts(prev => {
+        const next = [norm, ...prev];
+        saveCache('cache_products', next);
+        return next;
+      });
       return norm;
-    } catch {
-      const fallbackPayload = normalizeProduct({ ...productData, id: productData.id || `PROD-${Date.now()}` });
-      setProducts(prev => [fallbackPayload, ...prev]);
-      return fallbackPayload;
+    } catch (err) {
+      console.warn('[addProduct] Failed to add product via API:', err);
+      throw err;
     }
   };
 
@@ -2139,16 +2141,30 @@ export function DataProvider({ children }: { children: ReactNode }) {
       };
       const data = await apiFetch(`${API_BASE_URL}/products/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
       const norm = normalizeProduct(data || { ...updateData, id });
-      setProducts(prev => prev.map(p => p.id === id ? norm : p));
+      setProducts(prev => {
+        const next = prev.map(p => p.id === id ? norm : p);
+        saveCache('cache_products', next);
+        return next;
+      });
       return norm;
-    } catch {
-      setProducts(prev => prev.map(p => p.id === id ? normalizeProduct({ ...p, ...updateData }) : p));
+    } catch (err) {
+      console.warn('[updateProduct] Failed to update product via API:', err);
+      throw err;
     }
   };
 
   const deleteProduct = async (id: string) => {
-    try { await apiFetch(`${API_BASE_URL}/products/${id}`, { method: 'DELETE' }); } catch {}
-    setProducts(prev => prev.filter(p => p.id !== id));
+    try {
+      await apiFetch(`${API_BASE_URL}/products/${id}`, { method: 'DELETE' });
+    } catch (err) {
+      console.warn('[deleteProduct] Failed to delete product via API:', err);
+      throw err;
+    }
+    setProducts(prev => {
+      const next = prev.filter(p => p.id !== id);
+      saveCache('cache_products', next);
+      return next;
+    });
   };
 
   // Attendance API
@@ -2243,15 +2259,9 @@ export function DataProvider({ children }: { children: ReactNode }) {
         return next;
       });
       return norm;
-    } catch (err: any) {
-      if (err?.status >= 400) throw err;
-      const norm = normalizeLeaveRequest({ ...leaveData, id: leaveData.id || `leave-${Date.now()}` });
-      setLeaveRequests(prev => {
-        const next = [norm, ...prev];
-        saveCache('cache_leave_requests', next);
-        return next;
-      });
-      return norm;
+    } catch (err) {
+      console.warn('[addLeaveRequest] Failed to submit leave request via API:', err);
+      throw err;
     }
   };
 
@@ -2291,13 +2301,9 @@ export function DataProvider({ children }: { children: ReactNode }) {
         return next;
       });
       return norm;
-    } catch (err: any) {
-      if (err?.status >= 400) throw err;
-      setLeaveRequests(prev => {
-        const next = prev.map(r => r.id === id ? normalizeLeaveRequest({ ...r, ...updateData }) : r);
-        saveCache('cache_leave_requests', next);
-        return next;
-      });
+    } catch (err) {
+      console.warn('[updateLeaveRequest] Failed to update leave request via API:', err);
+      throw err;
     }
   };
 
@@ -2455,33 +2461,45 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const addVendor = async (vendorData: any) => {
     try {
       const data = await apiFetch(`${API_BASE_URL}/vendors`, { method: 'POST', body: JSON.stringify(vendorData) });
-      setVendors(prev => [data, ...prev]);
+      setVendors(prev => {
+        const next = [data, ...prev];
+        saveCache('cache_vendors', next);
+        return next;
+      });
       return data;
-    } catch (err: any) {
-      if (err?.message?.includes('already exists') || err?.message?.includes('HTTP 400')) {
-        throw err;
-      }
-      setVendors(prev => [vendorData, ...prev]);
-      return vendorData;
+    } catch (err) {
+      console.warn('[addVendor] Failed to add vendor via API:', err);
+      throw err;
     }
   };
 
   const updateVendor = async (id: string, updateData: any) => {
     try {
       const data = await apiFetch(`${API_BASE_URL}/vendors/${id}`, { method: 'PUT', body: JSON.stringify(updateData) });
-      setVendors(prev => prev.map(v => v.id === id ? data : v));
+      setVendors(prev => {
+        const next = prev.map(v => v.id === id ? data : v);
+        saveCache('cache_vendors', next);
+        return next;
+      });
       return data;
-    } catch (err: any) {
-      if (err?.message?.includes('already exists') || err?.message?.includes('HTTP 400')) {
-        throw err;
-      }
-      setVendors(prev => prev.map(v => v.id === id ? { ...v, ...updateData } : v));
+    } catch (err) {
+      console.warn('[updateVendor] Failed to update vendor via API:', err);
+      throw err;
     }
   };
 
   const deleteVendor = async (id: string) => {
-    try { await apiFetch(`${API_BASE_URL}/vendors/${id}`, { method: 'DELETE' }); } catch {}
-    setVendors(prev => prev.filter(v => v.id !== id));
+    try {
+      await apiFetch(`${API_BASE_URL}/vendors/${id}`, { method: 'DELETE' });
+    } catch (err) {
+      console.warn('[deleteVendor] Failed to delete vendor via API:', err);
+      throw err;
+    }
+    setVendors(prev => {
+      const next = prev.filter(v => v.id !== id);
+      saveCache('cache_vendors', next);
+      return next;
+    });
   };
 
   // Field Duties API

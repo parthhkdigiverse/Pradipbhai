@@ -16,7 +16,8 @@ import {
   TrendingUp,
   Activity,
   Calendar,
-  Building
+  Building,
+  AlertCircle
 } from 'lucide-react';
 import { useSettings } from '../context/SettingsContext';
 import { useData, unifyDesPrintJobs } from '../context/DataContext';
@@ -66,6 +67,8 @@ export function ClientsPage() {
   const [editRowData, setEditRowData] = useState<any>(null);
   const [expandedRowId, setExpandedRowId] = useState<string | null>(null);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [clientModalError, setClientModalError] = useState('');
+  const [clientPageError, setClientPageError] = useState('');
 
   // Form State
   const [formData, setFormData] = useState({
@@ -140,11 +143,11 @@ export function ClientsPage() {
 
         setCountryCode(detectedCode);
         setFormData({
-          company: client.company,
-          contact: client.contact,
-          email: client.email,
+          company: client.company || '',
+          contact: client.contact || '',
+          email: client.email || '',
           phone: phoneVal,
-          status: client.status,
+          status: client.status || 'Onboarding',
           trafficLight: client.trafficLight || 'Green',
           advanceRequired: client.advanceRequired || 0,
           billingType: client.billingType || 'Monthly Billing',
@@ -156,12 +159,14 @@ export function ClientsPage() {
     } else {
       resetForm();
     }
+    setClientModalError('');
     setIsModalOpen(true);
     setOpenMenuId(null);
   };
 
   const handleCloseModal = () => {
     setIsModalOpen(false);
+    setClientModalError('');
     resetForm();
   };
 
@@ -219,22 +224,27 @@ export function ClientsPage() {
 
   const handleSaveClient = async (e: React.FormEvent) => {
     e.preventDefault();
+    setClientModalError('');
     const fullPhone = formData.phone.trim() ? `${countryCode} ${formData.phone.trim()}` : '';
     const payload = {
       ...formData,
       phone: fullPhone
     };
 
-    if (editingClientId) {
-      await updateClient(editingClientId, payload);
-    } else {
-      await addClient({
-        ...payload,
-        projects: [],
-        clientSince: new Date().toISOString().split('T')[0]
-      });
+    try {
+      if (editingClientId) {
+        await updateClient(editingClientId, payload);
+      } else {
+        await addClient({
+          ...payload,
+          projects: [],
+          clientSince: new Date().toISOString().split('T')[0]
+        });
+      }
+      handleCloseModal();
+    } catch (err: any) {
+      setClientModalError(err?.message || 'Failed to save client. Please try again.');
     }
-    handleCloseModal();
   };
 
   const handleDeleteClient = async (id: string) => {
@@ -251,8 +261,13 @@ export function ClientsPage() {
       confirmText: 'Delete Client'
     });
     if (ok) {
-      await deleteClient(id);
-      setOpenMenuId(null);
+      try {
+        setClientPageError('');
+        await deleteClient(id);
+        setOpenMenuId(null);
+      } catch (err: any) {
+        setClientPageError(err?.message || 'Failed to delete client. Please try again.');
+      }
     }
   };
 
@@ -264,7 +279,13 @@ export function ClientsPage() {
 
   const handleSaveInlineEdit = async () => {
     if (editingRowId && editRowData) {
-      await updateClient(editingRowId, editRowData);
+      try {
+        setClientPageError('');
+        await updateClient(editingRowId, editRowData);
+      } catch (err: any) {
+        setClientPageError(err?.message || 'Failed to update client. Please try again.');
+        return;
+      }
     }
     setEditingRowId(null);
     setEditRowData(null);
@@ -275,9 +296,9 @@ export function ClientsPage() {
     return clients.filter(client => {
       const searchLower = searchTerm.toLowerCase();
       const matchesSearch = 
-        client.company.toLowerCase().includes(searchLower) ||
-        client.contact.toLowerCase().includes(searchLower) ||
-        client.email.toLowerCase().includes(searchLower) ||
+        (client.company || '').toLowerCase().includes(searchLower) ||
+        (client.contact || '').toLowerCase().includes(searchLower) ||
+        (client.email || '').toLowerCase().includes(searchLower) ||
         (client.phone && client.phone.toLowerCase().includes(searchLower)) ||
         (client.status && client.status.toLowerCase().includes(searchLower)) ||
         (client.trafficLight && client.trafficLight.toLowerCase().includes(searchLower)) ||
@@ -366,7 +387,12 @@ export function ClientsPage() {
         value={status} 
         onChange={async (e) => {
           const newStatus = e.target.value;
-          await updateClient(client.id, { status: newStatus });
+          try {
+            setClientPageError('');
+            await updateClient(client.id, { status: newStatus });
+          } catch (err: any) {
+            setClientPageError(err?.message || 'Failed to update client status.');
+          }
         }}
         onClick={(e) => e.stopPropagation()}
         className={`${colorClass} px-2.5 py-1 rounded-md text-xs font-bold border uppercase tracking-wide focus:outline-none cursor-pointer appearance-none pr-5 relative`}
@@ -391,6 +417,20 @@ export function ClientsPage() {
 
   return (
     <div className="w-full relative">
+      {clientPageError && (
+        <div className="mb-4 px-4 py-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-sm font-medium flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />
+            <span>{clientPageError}</span>
+          </div>
+          <button
+            onClick={() => setClientPageError('')}
+            className="text-rose-500 hover:text-rose-700 text-xs font-bold"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
       <div className="flex items-center justify-between mb-6">
         <div>
           <h1 className="text-3xl font-bold text-gray-800 drop-shadow-sm mb-1">Client Management</h1>
@@ -803,6 +843,12 @@ export function ClientsPage() {
             </div>
             
             <form onSubmit={handleSaveClient} className="p-4 sm:p-5 space-y-4 overflow-y-auto flex-1">
+              {clientModalError && (
+                <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs font-bold text-rose-700 flex items-center gap-2 animate-in fade-in">
+                  <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />
+                  <span>{clientModalError}</span>
+                </div>
+              )}
               <div className="space-y-4">
                 <div>
                   <label className="text-xs font-semibold text-gray-600 uppercase tracking-wider mb-1 block">Company Name <span className="text-rose-500">*</span></label>
