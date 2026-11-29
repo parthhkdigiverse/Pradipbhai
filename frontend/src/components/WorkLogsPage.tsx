@@ -40,8 +40,23 @@ export function WorkLogsPage() {
     activeJobTracker,
     currentUser,
     currentUserRole,
+    hasPermission,
     refreshApiData,
   } = useData();
+
+  const canViewAllLogs =
+    currentUserRole === 'Admin' ||
+    currentUserRole === 'Manager' ||
+    hasPermission(currentUserRole, 'Verify & Rate Reports') ||
+    hasPermission(currentUserRole, 'Manage Payroll');
+  const myStaffId = currentUser?.id ? String(currentUser.id).trim() : '';
+  const myUserName = (currentUser?.name || '').trim().toLowerCase();
+  const isOwnLog = (log: any): boolean => {
+    const logStaffId = log?.staffId ?? log?.staff_id;
+    if (myStaffId && logStaffId && String(logStaffId).trim() === myStaffId) return true;
+    const logName = (log?.userName || log?.staff_name || '').trim().toLowerCase();
+    return Boolean(myUserName && logName && logName === myUserName);
+  };
 
   const [userFilter, setUserFilter] = useState('');
   const [jobFilter, setJobFilter] = useState('');
@@ -105,11 +120,16 @@ export function WorkLogsPage() {
       if (jobId) seenJobIds.add(jobId);
     }
 
-    // 2. Open punches from attendance (covers all staff for Admin/Manager)
+    // 2. Open punches from attendance (covers all staff when authorized; otherwise self only)
     (attendance || []).forEach((att: any) => {
       if (!att.date || att.date !== todayStr) return;
       const sId = att.staffId || att.staff_id;
       if (!sId || seenStaffIds.has(sId)) return;
+      if (!canViewAllLogs) {
+        const sNameCheck = (att.staffName || att.staff_name || '').trim().toLowerCase();
+        const matchesSelf = (myStaffId && String(sId).trim() === myStaffId) || (myUserName && sNameCheck === myUserName);
+        if (!matchesSelf) return;
+      }
 
       const punches = Array.isArray(att.punches) ? att.punches : [];
       const openPunch = punches.find((p: any) => !p.out);
@@ -119,7 +139,7 @@ export function WorkLogsPage() {
       const sName = att.staffName || att.staff_name || staffObj?.name || 'Staff Member';
       const jobId = openPunch.jobId || null;
       const startMs = openPunch.jobStartedAt
-        ? Number(openPunch.jobStartedAt)
+        ? toTimestampMs(att.date, openPunch.jobStartedAt)
         : parseTimeOnDateMs(att.date, openPunch.in || att.checkIn || att.check_in);
 
       sessions.push({
@@ -144,6 +164,11 @@ export function WorkLogsPage() {
       if (!j.startedAt || seenJobIds.has(j.id)) return;
       const sId = j.teamId || j.assignedStaffId || j.assigned_staff_id;
       if (sId && seenStaffIds.has(sId)) return;
+      if (!canViewAllLogs) {
+        const jNameCheck = (j.assignedTo || j.assigned_to || '').trim().toLowerCase();
+        const matchesSelf = (myStaffId && sId && String(sId).trim() === myStaffId) || (myUserName && jNameCheck === myUserName);
+        if (!matchesSelf) return;
+      }
 
       const startMs = parseJobStartTimeMs(j.startedAt);
       if (!startMs) return;
@@ -167,7 +192,7 @@ export function WorkLogsPage() {
     });
 
     return sessions;
-  }, [isPunchedIn, activeJobTracker, punchInTime, currentUser, currentUserRole, attendance, jobs, staff, fieldDuties]);
+  }, [isPunchedIn, activeJobTracker, punchInTime, currentUser, currentUserRole, canViewAllLogs, myStaffId, myUserName, attendance, jobs, staff, fieldDuties]);
 
   // Tick every second only when there is at least one live session
   useEffect(() => {
@@ -181,15 +206,16 @@ export function WorkLogsPage() {
     return [...(workLogs || [])].sort((a, b) => {
       const dateCmp = String(b.date || '').localeCompare(String(a.date || ''));
       if (dateCmp !== 0) return dateCmp;
-      const aStart = Number(a.startTime ?? a.start_time ?? 0);
-      const bStart = Number(b.startTime ?? b.start_time ?? 0);
+      const aStart = toTimestampMs(String(a.date || ''), a.startTime ?? a.start_time);
+      const bStart = toTimestampMs(String(b.date || ''), b.startTime ?? b.start_time);
       return bStart - aStart;
     });
   }, [workLogs]);
 
   const allLogs = useMemo(() => {
-    return [...liveSessions, ...sortedCompletedLogs];
-  }, [liveSessions, sortedCompletedLogs]);
+    const combined = [...liveSessions, ...sortedCompletedLogs];
+    return canViewAllLogs ? combined : combined.filter(isOwnLog);
+  }, [liveSessions, sortedCompletedLogs, canViewAllLogs, myStaffId, myUserName]);
 
   // Extract unique users and jobs for filter dropdowns
   const uniqueUsers = useMemo(
@@ -311,7 +337,8 @@ export function WorkLogsPage() {
   const getLogDurationSec = (log: any): number => {
     const startVal = log.startTime !== undefined ? log.startTime : log.start_time;
     if (log.isLive) {
-      return Math.max(0, Math.floor((nowMs - Number(startVal)) / 1000));
+      const startMs = toTimestampMs(String(log.date || ''), startVal);
+      return startMs > 0 ? Math.max(0, Math.floor((nowMs - startMs) / 1000)) : 0;
     }
     return log.duration !== undefined ? Number(log.duration) : (log.hours ? Number(log.hours) * 3600 : 0);
   };
@@ -378,17 +405,19 @@ export function WorkLogsPage() {
           <Filter className="w-4 h-4" /> Filters:
         </div>
         
-        <div className="relative">
-          <User className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-          <select 
-            value={userFilter} 
-            onChange={e => setUserFilter(e.target.value)}
-            className="pl-9 pr-8 py-2 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary/50 bg-white shadow-sm appearance-none"
-          >
-            <option value="">All Users</option>
-            {uniqueUsers.map((u: any) => <option key={u} value={u}>{u}</option>)}
-          </select>
-        </div>
+        {canViewAllLogs && (
+          <div className="relative">
+            <User className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+            <select 
+              value={userFilter} 
+              onChange={e => setUserFilter(e.target.value)}
+              className="pl-9 pr-8 py-2 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary/50 bg-white shadow-sm appearance-none"
+            >
+              <option value="">All Users</option>
+              {uniqueUsers.map((u: any) => <option key={u} value={u}>{u}</option>)}
+            </select>
+          </div>
+        )}
 
         <div className="relative">
           <Briefcase className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />

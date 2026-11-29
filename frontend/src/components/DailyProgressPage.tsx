@@ -9,6 +9,7 @@ export function DailyProgressPage() {
   const { dailyProgressRecords: records, updateDailyProgress, currentUserRole, currentUser, hasPermission, jobs, staff, workLogs, leaveRequests } = useData();
   const canVerifyRate = hasPermission(currentUserRole, 'Verify & Rate Reports');
   const isAdminOrManager = currentUserRole === 'Admin' || currentUserRole === 'Manager';
+  const canViewAllReports = isAdminOrManager || canVerifyRate;
   const [search, setSearch] = useState("");
   // Use local date (IST-safe) - not UTC, to avoid date shift issues on VPS
   const getLocalDateStr = () => {
@@ -37,40 +38,35 @@ export function DailyProgressPage() {
   const [currentRating, setCurrentRating] = useState<number>(0);
   const [currentRemarks, setCurrentRemarks] = useState("");
 
-  // Filtered daily reports by search, status, date, and user role
-  const filteredRecords = records.filter(rec => {
+  const currentUserId = currentUser?.id ? String(currentUser.id).trim() : "";
+  const currentUserName = (currentUser?.name || localStorage.getItem('userName') || "").toLowerCase().trim();
+  const currentUserEmail = (currentUser?.email || localStorage.getItem('userEmail') || "").toLowerCase().trim();
+
+  const isOwnProgressRecord = (rec: any): boolean => {
+    const recStaffId = rec?.staffId || rec?.staff_id;
+    if (currentUserId && recStaffId && String(recStaffId).trim() === currentUserId) return true;
+    const recEmail = ((rec as any)?.email || (rec as any)?.employee_email || "").toLowerCase().trim();
+    if (currentUserEmail && recEmail && recEmail === currentUserEmail) return true;
+    const recName = (rec?.employeeName || rec?.employee_name || "").toLowerCase().trim();
+    if (currentUserName && recName && recName === currentUserName) return true;
+    return false;
+  };
+
+  // Scope reports strictly to current user unless Admin / Manager / Verify & Rate permission
+  const scopedRecords = useMemo(() => {
+    if (canViewAllReports) return records;
+    return records.filter(isOwnProgressRecord);
+  }, [records, canViewAllReports, currentUserId, currentUserName, currentUserEmail]);
+
+  // Filtered daily reports by search, status, and date
+  const filteredRecords = scopedRecords.filter(rec => {
     const empName = rec?.employeeName || rec?.employee_name || "";
     const matchesSearch = !search || empName.toLowerCase().includes(search.toLowerCase().trim());
     const status = rec?.verificationStatus || rec?.verification_status || "Pending";
     const matchesStatus = statusFilter === "All" || status === statusFilter;
     const matchesDate = !rec?.date || (rec.date >= startDate && rec.date <= endDate);
-    
-    const currentUserName = (currentUser?.name || localStorage.getItem('userName') || "").toLowerCase().trim();
-    const currentUserEmail = (currentUser?.email || localStorage.getItem('userEmail') || "").toLowerCase().trim();
-    const recEmail = ((rec as any)?.email || (rec as any)?.employee_email || "").toLowerCase().trim();
-    const recName = empName.toLowerCase().trim();
 
-    // Check matching staff record from context
-    const recStaff = (staff || []).find((s: any) => {
-      const sName = (s.name || s.staff_name || "").toLowerCase().trim();
-      return sName && (sName === recName || recName.includes(sName) || sName.includes(recName));
-    });
-    const recStaffEmail = (recStaff?.email || "").toLowerCase().trim();
-
-    // Word token match (e.g. "Parth Lathiya" matches "Parth" or "Lathiya")
-    const nameWords = currentUserName.split(/\s+/).filter(w => w.length >= 2);
-    const recNameWords = recName.split(/\s+/).filter(w => w.length >= 2);
-    const hasWordOverlap = nameWords.some(w => recName.includes(w)) || recNameWords.some(w => currentUserName.includes(w));
-
-    const matchesUser = isAdminOrManager || 
-      !currentUserName || 
-      recName.includes(currentUserName) || 
-      currentUserName.includes(recName) || 
-      hasWordOverlap ||
-      (currentUserEmail && recEmail && recEmail === currentUserEmail) ||
-      (currentUserEmail && recStaffEmail && recStaffEmail === currentUserEmail);
-
-    return matchesSearch && matchesStatus && matchesDate && matchesUser;
+    return matchesSearch && matchesStatus && matchesDate;
   });
 
   const cleanTaskTitle = (s: string) => (s || '').replace(/^\[.*?\]\s*/i, '').trim().toLowerCase();
@@ -207,23 +203,31 @@ export function DailyProgressPage() {
 
   // Calculate Overall Ratings per Employee for the selected Date Range
   const employeeRatingStats = useMemo(() => {
-    const map: Record<string, { totalRating: number; verifiedCount: number; totalReports: number; role: string }> = {};
+    const map: Record<string, { staffId?: string; email?: string; totalRating: number; verifiedCount: number; totalReports: number; role: string }> = {};
     
-    // First initialize map with all staff members from database
+    // First initialize map with staff members from database (all when authorized, self otherwise)
     (staff || []).forEach((member: any) => {
       const name = member?.name || member?.staff_name || member?.full_name;
-      if (name) {
-        map[name] = {
-          totalRating: 0,
-          verifiedCount: 0,
-          totalReports: 0,
-          role: member?.role || member?.designation || "Employee"
-        };
+      if (!name) return;
+      const mId = member?.id ? String(member.id).trim() : '';
+      const mEmail = (member?.email || '').toLowerCase().trim();
+      const mName = name.toLowerCase().trim();
+      if (!canViewAllReports) {
+        const isSelf = (currentUserId && mId === currentUserId) || (currentUserEmail && mEmail === currentUserEmail) || (currentUserName && mName === currentUserName);
+        if (!isSelf) return;
       }
+      map[name] = {
+        staffId: mId,
+        email: mEmail,
+        totalRating: 0,
+        verifiedCount: 0,
+        totalReports: 0,
+        role: member?.role || member?.designation || "Employee"
+      };
     });
 
-    // Then accumulate ratings from actual daily progress records in the date range
-    records.forEach(rec => {
+    // Then accumulate ratings from scoped daily progress records in the date range
+    scopedRecords.forEach(rec => {
       const empName = rec?.employeeName || rec?.employee_name || "Staff Member";
       if (rec?.date && rec.date >= startDate && rec.date <= endDate) {
         if (!map[empName]) {
@@ -241,6 +245,8 @@ export function DailyProgressPage() {
     return Object.entries(map).map(([name, data]) => {
       const numericAvg = data.verifiedCount > 0 ? (data.totalRating / data.verifiedCount) : 0;
       return {
+        staffId: data.staffId,
+        email: data.email,
         employeeName: name,
         role: data.role,
         avgRating: data.verifiedCount > 0 ? numericAvg.toFixed(1) : "N/A",
@@ -249,21 +255,20 @@ export function DailyProgressPage() {
         totalReports: data.totalReports
       };
     }).sort((a, b) => b.numericAvg - a.numericAvg);
-  }, [records, staff, startDate, endDate]);
+  }, [scopedRecords, staff, startDate, endDate, canViewAllReports, currentUserId, currentUserName, currentUserEmail]);
 
   // Filter ratings stats according to search and user role permissions (Employees only see their own rating)
   const filteredRatingStats = useMemo(() => {
-    const currentUserName = (currentUser?.name || localStorage.getItem('userName') || '').toLowerCase().trim();
     return employeeRatingStats.filter(emp => {
       const empName = (emp?.employeeName || '').toLowerCase().trim();
       const matchesSearch = empName.includes((search || '').toLowerCase().trim());
-      const matchesUser = isAdminOrManager || 
-        !currentUserName || 
-        empName.includes(currentUserName) || 
-        currentUserName.includes(empName);
+      const matchesUser = canViewAllReports ||
+        (currentUserId && emp.staffId === currentUserId) ||
+        (currentUserEmail && emp.email === currentUserEmail) ||
+        (currentUserName && empName === currentUserName);
       return matchesSearch && matchesUser;
     });
-  }, [employeeRatingStats, isAdminOrManager, currentUser, search]);
+  }, [employeeRatingStats, canViewAllReports, currentUserId, currentUserEmail, currentUserName, search]);
 
   // Overall stats for selected date range
   const rangeVerifiedRecords = filteredRecords.filter(r => (r.date ? (r.date >= startDate && r.date <= endDate) : true) && ((r.verificationStatus || r.verification_status) === "Verified") && r.rating);
@@ -455,7 +460,7 @@ export function DailyProgressPage() {
               <Award className="w-5 h-5 text-primary" /> Overall Employee Ratings ({startDate} to {endDate})
             </h2>
             <span className="text-xs font-bold text-gray-500 bg-white/50 border border-white/60 px-3 py-1.5 rounded-xl">
-              {filteredRatingStats.length} {isAdminOrManager ? 'Employees Rated' : 'Rating Card'}
+              {filteredRatingStats.length} {canViewAllReports ? 'Employees Rated' : 'Rating Card'}
             </span>
           </div>
 
@@ -467,7 +472,7 @@ export function DailyProgressPage() {
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-3">
                       <div className="w-12 h-12 rounded-full bg-primary/10 text-primary flex items-center justify-center shrink-0 font-black text-xl border-2 border-white shadow-sm">
-                        {emp.employeeName.charAt(0)}
+                        {(emp.employeeName || 'S').charAt(0)}
                       </div>
                       <div>
                         <h3 className="font-bold text-gray-900 text-base leading-tight">{emp.employeeName}</h3>
@@ -750,10 +755,10 @@ export function DailyProgressPage() {
             <div className="flex items-center justify-between p-6 border-b border-gray-100 shrink-0">
               <div className="flex items-center gap-4">
                 <div className="w-12 h-12 rounded-full bg-primary/10 text-primary flex items-center justify-center font-bold text-xl">
-                  {selectedRecord?.employeeName.charAt(0)}
+                  {(selectedRecord?.employeeName || selectedRecord?.employee_name || 'S').charAt(0)}
                 </div>
                 <div>
-                  <h2 className="text-xl font-bold text-gray-900">{selectedRecord?.employeeName}</h2>
+                  <h2 className="text-xl font-bold text-gray-900">{selectedRecord?.employeeName || selectedRecord?.employee_name || 'Staff Member'}</h2>
                   <p className="text-sm text-gray-500">{selectedRecord?.role} • Submitted on {selectedRecord?.date} at {selectedRecord?.submittedAt}</p>
                 </div>
               </div>
@@ -1005,36 +1010,41 @@ export function DailyProgressPage() {
             </div>
             
             <div className="p-6 space-y-3 overflow-y-auto max-h-[70vh]">
-              {records.filter(r => (r.verificationStatus || r.verification_status) === "Pending").map(record => {
-                const name = record.employeeName || record.employee_name || "Staff Member";
-                return (
-                <div key={record.id} className="p-4 border border-gray-100 rounded-2xl bg-gray-50/50 flex justify-between items-center hover:border-primary/50 transition-colors">
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-full bg-primary/10 text-primary flex items-center justify-center shrink-0 font-bold">
-                      {name.charAt(0)}
+              {(() => {
+                const pendingScoped = scopedRecords.filter(r => (r.verificationStatus || r.verification_status || "Pending") === "Pending");
+                if (pendingScoped.length === 0) {
+                  return (
+                    <div className="text-center p-8 text-gray-500 bg-gray-50 rounded-2xl font-medium text-sm">
+                      No pending verifications! 🎉
                     </div>
-                    <div>
-                      <div className="font-bold text-gray-900 text-sm">{name}</div>
-                      <div className="text-xs text-gray-500">{record.date} • {record.submittedAt}</div>
+                  );
+                }
+                return pendingScoped.map(record => {
+                  const name = record.employeeName || record.employee_name || "Staff Member";
+                  return (
+                    <div key={record.id} className="p-4 border border-gray-100 rounded-2xl bg-gray-50/50 flex justify-between items-center hover:border-primary/50 transition-colors">
+                      <div className="flex items-center gap-3">
+                        <div className="w-10 h-10 rounded-full bg-primary/10 text-primary flex items-center justify-center shrink-0 font-bold">
+                          {(name || 'S').charAt(0)}
+                        </div>
+                        <div>
+                          <div className="font-bold text-gray-900 text-sm">{name}</div>
+                          <div className="text-xs text-gray-500">{record.date} • {record.submittedAt}</div>
+                        </div>
+                      </div>
+                      <button 
+                        onClick={() => {
+                          setPendingListModalOpen(false);
+                          handleOpenVerify(record);
+                        }}
+                        className="text-xs font-bold bg-primary text-white px-3 py-1.5 rounded-xl hover:bg-primary/90 transition-colors shadow-sm"
+                      >
+                        Review
+                      </button>
                     </div>
-                  </div>
-                  <button 
-                    onClick={() => {
-                      setPendingListModalOpen(false);
-                      handleOpenVerify(record);
-                    }}
-                    className="text-xs font-bold bg-primary text-white px-3 py-1.5 rounded-xl hover:bg-primary/90 transition-colors shadow-sm"
-                  >
-                    Review
-                  </button>
-                </div>
-              );
-            })}
-              {records.filter(r => r.verificationStatus === "Pending").length === 0 && (
-                <div className="text-center p-8 text-gray-500 bg-gray-50 rounded-2xl font-medium text-sm">
-                  No pending verifications! 🎉
-                </div>
-              )}
+                  );
+                });
+              })()}
             </div>
           </div>
         </div>
