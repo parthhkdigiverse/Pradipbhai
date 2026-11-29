@@ -1,6 +1,6 @@
 import { useState, useMemo } from 'react';
 import { Plus, Search, Edit, X, UserCheck, IndianRupee, Mail, Phone, Calendar, Eye, EyeOff, Trash2, Shield, Sparkles, RotateCcw, Clock, AlertCircle } from 'lucide-react';
-import { useData } from '../context/DataContext';
+import { useData, DEFAULT_PERMISSIONS } from '../context/DataContext';
 import { useConfirm } from '../context/ConfirmContext';
 import { SearchableSelect } from './SearchableSelect';
 
@@ -39,7 +39,10 @@ export function StaffPage() {
 
   // Read target role's matrix default directly so the logged-in user's personal overrides never leak into another staff member's defaults
   const getRoleDefaultPermission = (role: string, action: string): boolean => {
-    const roleMap = rolePermissions?.[role] || {};
+    const roleMap = {
+      ...(DEFAULT_PERMISSIONS[role] || {}),
+      ...(rolePermissions?.[role] || {}),
+    };
     if (roleMap[action] !== undefined) return !!roleMap[action];
     return role === 'Admin';
   };

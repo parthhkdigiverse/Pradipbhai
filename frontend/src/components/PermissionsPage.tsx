@@ -1,6 +1,6 @@
 import React from 'react';
 import { Shield, Key, Check, X } from 'lucide-react';
-import { useData } from '../context/DataContext';
+import { useData, DEFAULT_PERMISSIONS } from '../context/DataContext';
 
 const ROLES = ['Admin', 'Manager', 'Employee'];
 const SYSTEM_PERMISSIONS = [
@@ -30,9 +30,12 @@ const SYSTEM_PERMISSIONS = [
 export function PermissionsPage() {
   const { toggleRolePermission, rolePermissions, currentUserRole, hasPermission } = useData();
 
-  // Read a role's permission directly from the role matrix (not the logged-in user's individual overrides)
+  // Read a role's permission directly from the merged default + DB role matrix
   const getRolePermission = (role: string, action: string): boolean => {
-    const roleMap = rolePermissions[role] || {};
+    const roleMap = {
+      ...(DEFAULT_PERMISSIONS[role] || {}),
+      ...(rolePermissions[role] || {}),
+    };
     if (roleMap[action] !== undefined) return !!roleMap[action];
     return role === 'Admin';
   };

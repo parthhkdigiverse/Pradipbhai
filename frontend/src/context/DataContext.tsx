@@ -383,7 +383,7 @@ interface DataContextType {
   } | null;
 }
 
-const DEFAULT_PERMISSIONS: Record<string, Record<string, boolean>> = {
+export const DEFAULT_PERMISSIONS: Record<string, Record<string, boolean>> = {
   'Admin': {
     'View Dashboard': true, 'View Metrics': true, 'Export Data': true,
     'View Projects': true, 'Create/Edit Projects': true, 'Delete Projects': true,
@@ -465,10 +465,25 @@ export function DataProvider({ children }: { children: ReactNode }) {
     if (r.toLowerCase() === 'employee') return 'Employee';
     return r;
   });
+  const mergeRolePermissionsWithDefaults = (raw: any): Record<string, Record<string, boolean>> => {
+    const merged: Record<string, Record<string, boolean>> = {};
+    const roleKeys = Array.from(new Set([
+      ...Object.keys(DEFAULT_PERMISSIONS),
+      ...(raw && typeof raw === 'object' ? Object.keys(raw) : []),
+    ]));
+    for (const r of roleKeys) {
+      merged[r] = {
+        ...(DEFAULT_PERMISSIONS[r] || {}),
+        ...(raw && typeof raw === 'object' && raw[r] && typeof raw[r] === 'object' ? raw[r] : {}),
+      };
+    }
+    return merged;
+  };
+
   const [rolePermissions, setRolePermissions] = useState<Record<string, Record<string, boolean>>>(() => {
     const saved = localStorage.getItem('rolePermissions');
     if (saved) {
-      try { return JSON.parse(saved); } catch {}
+      try { return mergeRolePermissionsWithDefaults(JSON.parse(saved)); } catch {}
     }
     return DEFAULT_PERMISSIONS;
   });
@@ -492,8 +507,9 @@ export function DataProvider({ children }: { children: ReactNode }) {
         if (res.ok) {
           const data = await res.json();
           if (data && typeof data === 'object') {
-            setRolePermissions(data);
-            localStorage.setItem('rolePermissions', JSON.stringify(data));
+            const merged = mergeRolePermissionsWithDefaults(data);
+            setRolePermissions(merged);
+            localStorage.setItem('rolePermissions', JSON.stringify(merged));
           }
         }
       } catch (e) {
@@ -540,8 +556,9 @@ export function DataProvider({ children }: { children: ReactNode }) {
       if (res.ok) {
         const data = await res.json();
         if (data && typeof data === 'object') {
-          setRolePermissions(data);
-          localStorage.setItem('rolePermissions', JSON.stringify(data));
+          const merged = mergeRolePermissionsWithDefaults(data);
+          setRolePermissions(merged);
+          localStorage.setItem('rolePermissions', JSON.stringify(merged));
         }
       }
     } catch (err) {

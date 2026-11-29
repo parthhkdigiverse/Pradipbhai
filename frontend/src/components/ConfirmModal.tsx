@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { AlertTriangle, AlertCircle, X } from 'lucide-react';
 
 interface ConfirmModalProps {
@@ -24,7 +25,18 @@ export function ConfirmModal({
   variant = 'primary',
   icon
 }: ConfirmModalProps) {
-  if (!isOpen) return null;
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onCancel();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onCancel]);
+
+  if (!isOpen || typeof document === 'undefined') return null;
 
   const buttonColors = {
     primary: 'bg-primary hover:bg-primary/90 text-white shadow-md shadow-primary/25 hover:shadow-lg hover:shadow-primary/35',
@@ -47,16 +59,24 @@ export function ConfirmModal({
     info: <AlertCircle className="w-6 h-6" />
   };
 
-  return (
-    <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200" onClick={onCancel}>
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="confirm-modal-title"
+      onClick={onCancel}
+    >
       <div 
         className="relative bg-white/95 backdrop-blur-xl rounded-[2rem] shadow-2xl border border-white/80 max-w-md w-full p-6 sm:p-7 overflow-hidden animate-in zoom-in-95 duration-200 flex flex-col gap-5"
         onClick={e => e.stopPropagation()}
       >
         <button
+          type="button"
           onClick={onCancel}
           className="absolute top-5 right-5 text-gray-400 hover:text-gray-700 p-1.5 hover:bg-gray-100/80 rounded-xl transition-all cursor-pointer"
           title="Close"
+          aria-label="Close confirmation dialog"
         >
           <X className="w-5 h-5" />
         </button>
@@ -66,7 +86,7 @@ export function ConfirmModal({
             {icon || defaultIcons[variant]}
           </div>
           <div className="min-w-0 flex-1">
-            <h3 className="text-lg font-bold text-gray-900 leading-snug mb-1.5">{title}</h3>
+            <h3 id="confirm-modal-title" className="text-lg font-bold text-gray-900 leading-snug mb-1.5">{title}</h3>
             <p className="text-sm text-gray-500 leading-relaxed font-normal">{message}</p>
           </div>
         </div>
@@ -88,6 +108,7 @@ export function ConfirmModal({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

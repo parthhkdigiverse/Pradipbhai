@@ -551,10 +551,15 @@ export function SocialMediaPage() {
                                 className="w-full px-2 py-1 bg-primary/10 border border-primary rounded-lg text-xs font-bold focus:outline-none focus:ring-1 focus:ring-primary/50 text-center"
                               />
                             ) : (
-                              <span onClick={e => startEdit(e, field, value || '')} className="cursor-text hover:bg-gray-100 rounded px-1 py-0.5 transition-colors block text-center group/cell" title="Click to edit">
+                              <button
+                                type="button"
+                                onClick={e => startEdit(e, field, value || '')}
+                                className="w-full cursor-pointer hover:bg-gray-100 rounded px-1 py-0.5 transition-colors block text-center group/cell focus:outline-none focus:ring-2 focus:ring-primary/40"
+                                title="Click to edit"
+                              >
                                 {value || <span className="text-gray-400 italic text-[10px]">{placeholder || 'Click to add'}</span>}
                                 <span className="ml-1 opacity-0 group-hover/cell:opacity-50 transition-opacity text-[9px]">✏️</span>
-                              </span>
+                              </button>
                             );
 
                           const InlineDate = ({ field, value }: { field: string; value?: string }) =>
@@ -570,15 +575,22 @@ export function SocialMediaPage() {
                                 className="px-2 py-1 bg-primary/10 border border-primary rounded-lg text-xs font-bold focus:outline-none focus:ring-1 focus:ring-primary/50"
                               />
                             ) : (
-                              <span onClick={e => startEdit(e, field, value || '')} className="cursor-text hover:bg-gray-100 rounded px-1 py-0.5 transition-colors inline-flex items-center gap-1 group/dc flex-col" title="Click to edit date">
+                              <button
+                                type="button"
+                                onClick={e => startEdit(e, field, value || '')}
+                                className="cursor-pointer hover:bg-gray-100 rounded px-1 py-0.5 transition-colors inline-flex items-center gap-1 group/dc flex-col focus:outline-none focus:ring-2 focus:ring-primary/40"
+                                title="Click to edit date"
+                              >
                                 {value ? (
                                   <>
                                     <span className="text-[11px] font-extrabold text-gray-800">{formatDate(value, dateFormat)}</span>
-                                    <span className="text-[9px] font-bold text-primary bg-primary/10 px-1.5 rounded">{new Date(value).toLocaleDateString("en-US", { weekday: "short" })}</span>
+                                    <span className="text-[9px] font-bold text-primary bg-primary/10 px-1.5 rounded">
+                                      {new Date(/^\d{4}-\d{2}-\d{2}$/.test(value.trim()) ? `${value.trim()}T00:00:00` : value).toLocaleDateString("en-US", { weekday: "short" })}
+                                    </span>
                                   </>
                                 ) : <span className="text-gray-400 text-[10px] italic hover:text-primary transition-colors">+ Date</span>}
                                 <span className="opacity-0 group-hover/dc:opacity-50 transition-opacity text-[9px]">✏️</span>
-                              </span>
+                              </button>
                             );
 
                           const InlineLink = ({ field, value, label }: { field: string; value?: string; label: string }) =>

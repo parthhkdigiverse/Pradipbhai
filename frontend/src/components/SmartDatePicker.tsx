@@ -221,15 +221,29 @@ export function SmartDatePicker({
     return Boolean(disablePastDates && value && value < todayIso);
   }, [disablePastDates, value, todayIso]);
 
+  const getDateBoundsError = (iso: string): string | null => {
+    if (!iso) return null;
+    if (disablePastDates && iso < todayIso) {
+      return `Deadline cannot be a past date (${formatDate(iso, dateFormat)} has already passed).`;
+    }
+    if (effectiveMin && iso < effectiveMin) {
+      return `Date cannot be earlier than ${formatDate(effectiveMin, dateFormat)}.`;
+    }
+    if (max && iso > max) {
+      return `Date cannot be later than ${formatDate(max, dateFormat)}.`;
+    }
+    return null;
+  };
+
   // Live parsed preview when user is typing (e.g. typing "15/10" shows live preview "15/10/2026")
   const livePreview = useMemo(() => {
     if (!isFocused || !inputText.trim()) return null;
     const parsed = parseSmartDate(inputText, dateFormat);
     if (parsed && parsed.iso !== value) {
-      return parsed;
+      return { ...parsed, boundsError: getDateBoundsError(parsed.iso) };
     }
     return null;
-  }, [inputText, dateFormat, isFocused, value]);
+  }, [inputText, dateFormat, isFocused, value, disablePastDates, todayIso, effectiveMin, max]);
 
   // Commit input on Enter or Blur
   const handleCommit = () => {
@@ -243,9 +257,9 @@ export function SmartDatePicker({
 
     const parsed = parseSmartDate(inputText, dateFormat);
     if (parsed) {
-      if (disablePastDates && parsed.isPast) {
-        setPastDateError(`Deadline cannot be a past date (${parsed.display} has already passed).`);
-        // Do not commit past date
+      const boundsError = getDateBoundsError(parsed.iso);
+      if (boundsError) {
+        setPastDateError(boundsError);
         onChange('');
         return;
       }
@@ -287,6 +301,11 @@ export function SmartDatePicker({
     const m = String(d.getMonth() + 1).padStart(2, '0');
     const day = String(d.getDate()).padStart(2, '0');
     const iso = `${y}-${m}-${day}`;
+    const boundsError = getDateBoundsError(iso);
+    if (boundsError) {
+      setPastDateError(boundsError);
+      return;
+    }
     onChange(iso);
     setInputText(formatDate(iso, dateFormat));
   };
@@ -328,6 +347,7 @@ export function SmartDatePicker({
             <button
               type="button"
               tabIndex={-1}
+              onMouseDown={(e) => e.preventDefault()}
               onClick={(e) => {
                 e.stopPropagation();
                 setPastDateError(null);
@@ -346,6 +366,7 @@ export function SmartDatePicker({
             type="button"
             tabIndex={-1}
             disabled={disabled}
+            onMouseDown={(e) => e.preventDefault()}
             onClick={handleOpenNativePicker}
             className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
               hasError
@@ -369,8 +390,9 @@ export function SmartDatePicker({
           onChange={(e) => {
             const val = e.target.value;
             setPastDateError(null);
-            if (disablePastDates && val && val < todayIso) {
-              setPastDateError('Deadline cannot be a past date.');
+            const boundsError = getDateBoundsError(val);
+            if (boundsError) {
+              setPastDateError(boundsError);
               return;
             }
             onChange(val);
@@ -387,10 +409,10 @@ export function SmartDatePicker({
 
       {/* Live typing feedback */}
       {livePreview && (
-        livePreview.isPast && disablePastDates ? (
+        livePreview.boundsError ? (
           <div className="flex items-center gap-1.5 px-2.5 py-1.5 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-700 font-semibold animate-in fade-in slide-in-from-top-1 duration-150">
             <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-rose-600" />
-            <span>Past date not allowed: <strong>{livePreview.display}</strong> has already passed. Deadlines must be today or future.</span>
+            <span>{livePreview.boundsError}</span>
           </div>
         ) : (
           <div className="flex items-center gap-1.5 px-2.5 py-1 bg-primary/10 border border-primary/20 rounded-lg text-xs text-primary font-semibold animate-in fade-in slide-in-from-top-1 duration-150">
@@ -431,6 +453,7 @@ export function SmartDatePicker({
           <button
             type="button"
             tabIndex={-1}
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => handleShortcutClick(0)}
             className="px-2 py-0.5 bg-gray-100 hover:bg-primary/10 hover:text-primary text-gray-600 rounded text-[11px] font-semibold transition-colors cursor-pointer border border-gray-200 hover:border-primary/30"
           >
@@ -439,6 +462,7 @@ export function SmartDatePicker({
           <button
             type="button"
             tabIndex={-1}
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => handleShortcutClick(1)}
             className="px-2 py-0.5 bg-gray-100 hover:bg-primary/10 hover:text-primary text-gray-600 rounded text-[11px] font-semibold transition-colors cursor-pointer border border-gray-200 hover:border-primary/30"
           >
@@ -447,6 +471,7 @@ export function SmartDatePicker({
           <button
             type="button"
             tabIndex={-1}
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => handleShortcutClick(3)}
             className="px-2 py-0.5 bg-gray-100 hover:bg-primary/10 hover:text-primary text-gray-600 rounded text-[11px] font-semibold transition-colors cursor-pointer border border-gray-200 hover:border-primary/30"
           >
@@ -455,6 +480,7 @@ export function SmartDatePicker({
           <button
             type="button"
             tabIndex={-1}
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => handleShortcutClick(7)}
             className="px-2 py-0.5 bg-gray-100 hover:bg-primary/10 hover:text-primary text-gray-600 rounded text-[11px] font-semibold transition-colors cursor-pointer border border-gray-200 hover:border-primary/30"
           >

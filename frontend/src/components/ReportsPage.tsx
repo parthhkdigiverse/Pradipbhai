@@ -579,25 +579,27 @@ export function ReportsPage({ setCurrentPage }: { setCurrentPage?: (page: string
         <div className="flex flex-col flex-1 animate-in fade-in zoom-in-95 duration-200">
           {/* Top Job Tracking Stats Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4 mb-6 flex-shrink-0">
-            <div 
+            <button
+              type="button"
               onClick={() => { setJobFilterInvoice('All'); }}
-              className={`glass-panel p-5 rounded-[1.5rem] border shadow-sm flex items-center justify-between cursor-pointer transition-all ${
+              className={`glass-panel p-5 rounded-[1.5rem] border shadow-sm flex items-center justify-between cursor-pointer transition-all text-left w-full ${
                 jobFilterInvoice === 'All' ? 'border-primary/40 bg-white/60' : 'border-white/60 hover:border-primary/30'
               }`}
               title="Click to view all jobs"
             >
               <div>
                 <p className="text-sm font-semibold text-gray-500 mb-1">Total Jobs</p>
-                <h3 className="text-3xl font-bold text-gray-800">{jobStats.total}</h3>
+                <div className="text-3xl font-bold text-gray-800">{jobStats.total}</div>
               </div>
               <div className="w-12 h-12 rounded-2xl bg-indigo-50 flex items-center justify-center border border-indigo-100">
                 <Briefcase className="w-6 h-6 text-indigo-600" />
               </div>
-            </div>
+            </button>
 
-            <div 
+            <button
+              type="button"
               onClick={() => { setJobFilterInvoice(prev => prev === 'Invoiced' ? 'All' : 'Invoiced'); setShowFilters(true); }}
-              className={`glass-panel p-5 rounded-[1.5rem] border shadow-sm flex items-center justify-between cursor-pointer transition-all ${
+              className={`glass-panel p-5 rounded-[1.5rem] border shadow-sm flex items-center justify-between cursor-pointer transition-all text-left w-full ${
                 jobFilterInvoice === 'Invoiced' ? 'border-emerald-500 ring-2 ring-emerald-400/40 bg-emerald-50/50' : 'border-white/60 hover:border-emerald-300'
               }`}
               title="Click to filter only Invoiced Jobs"
@@ -606,16 +608,17 @@ export function ReportsPage({ setCurrentPage }: { setCurrentPage?: (page: string
                 <p className="text-sm font-semibold text-emerald-600 mb-1 flex items-center gap-1">
                   <CheckCircle className="w-3.5 h-3.5" /> Invoiced Jobs
                 </p>
-                <h3 className="text-3xl font-bold text-emerald-700">{jobStats.invoicedCount}</h3>
+                <div className="text-3xl font-bold text-emerald-700">{jobStats.invoicedCount}</div>
               </div>
               <div className="w-12 h-12 rounded-2xl bg-emerald-50 flex items-center justify-center border border-emerald-100">
                 <FileCheck className="w-6 h-6 text-emerald-600" />
               </div>
-            </div>
+            </button>
 
-            <div 
+            <button
+              type="button"
               onClick={() => { setJobFilterInvoice(prev => prev === 'Not Invoiced' ? 'All' : 'Not Invoiced'); setShowFilters(true); }}
-              className={`glass-panel p-5 rounded-[1.5rem] border shadow-sm flex items-center justify-between cursor-pointer transition-all ${
+              className={`glass-panel p-5 rounded-[1.5rem] border shadow-sm flex items-center justify-between cursor-pointer transition-all text-left w-full ${
                 jobFilterInvoice === 'Not Invoiced' ? 'border-amber-500 ring-2 ring-amber-400/40 bg-amber-50/50' : 'border-white/60 hover:border-amber-300'
               }`}
               title="Click to filter jobs that need an Invoice"
@@ -624,12 +627,12 @@ export function ReportsPage({ setCurrentPage }: { setCurrentPage?: (page: string
                 <p className="text-sm font-semibold text-amber-600 mb-1 flex items-center gap-1">
                   <Clock className="w-3.5 h-3.5" /> Pending Invoice
                 </p>
-                <h3 className="text-3xl font-bold text-amber-700">{jobStats.uninvoicedCount}</h3>
+                <div className="text-3xl font-bold text-amber-700">{jobStats.uninvoicedCount}</div>
               </div>
               <div className="w-12 h-12 rounded-2xl bg-amber-50 flex items-center justify-center border border-amber-100">
                 <Plus className="w-6 h-6 text-amber-600" />
               </div>
-            </div>
+            </button>
 
             <div className="glass-panel p-5 rounded-[1.5rem] border border-white/60 shadow-sm flex items-center justify-between">
               <div>
