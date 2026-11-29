@@ -86,7 +86,7 @@ export function LeaveManagementPage() {
 
   const canApply = hasPermission(currentUserRole, 'Apply Leave');
   const canApproveReject = hasPermission(currentUserRole, 'Approve/Reject Leaves');
-  const isAdminOrManager = currentUserRole === 'Admin' || currentUserRole === 'Manager';
+  const canViewBalances = canApproveReject || hasPermission(currentUserRole, 'Manage Payroll');
 
   // Tab: 'my' | 'all' | 'balances'
   const [activeTab, setActiveTab] = useState<'my' | 'all' | 'balances'>('my');
@@ -236,6 +236,72 @@ export function LeaveManagementPage() {
   const selectedMonthEarnedUsed = myActiveFYQuotas.earnedInMonth;
   const totalEarnedUsed = myActiveFYQuotas.usedEarned;
 
+  const earnedUsedByMonthAll = useMemo(() => {
+    const map = new Map<string, number>();
+    if (!currentStaff?.id) return map;
+    (leaveRequests || []).forEach((r) => {
+      const sId = r.staffId || (r as any).staff_id;
+      if (sId !== currentStaff.id || r.type !== 'Earned' || r.status === 'Rejected') return;
+      const fDate = r.fromDate || (r as any).from_date;
+      const tDate = r.toDate || (r as any).to_date || fDate;
+      const dates = expandLeaveDates(fDate, tDate);
+      if (dates.length === 0) return;
+      if (isHalfDayLeave(r)) {
+        const d0 = dates[0];
+        if (!holidayDatesSet.has(d0)) {
+          const mo = d0.slice(0, 7);
+          map.set(mo, (map.get(mo) || 0) + 0.5);
+        }
+      } else {
+        dates.forEach((d) => {
+          if (!holidayDatesSet.has(d)) {
+            const mo = d.slice(0, 7);
+            map.set(mo, (map.get(mo) || 0) + 1);
+          }
+        });
+      }
+    });
+    return map;
+  }, [leaveRequests, currentStaff?.id, holidayDatesSet]);
+
+  const requestedDaysByMonth = useMemo(() => {
+    const map = new Map<string, number>();
+    if (!form.fromDate) return map;
+    const dates = expandLeaveDates(form.fromDate, form.isHalfDay ? form.fromDate : (form.toDate || form.fromDate));
+    if (dates.length === 0) return map;
+    if (form.isHalfDay) {
+      const d0 = dates[0];
+      if (!holidayDatesSet.has(d0)) {
+        const mo = d0.slice(0, 7);
+        map.set(mo, (map.get(mo) || 0) + 0.5);
+      }
+      return map;
+    }
+    dates.forEach((d) => {
+      if (!holidayDatesSet.has(d)) {
+        const mo = d.slice(0, 7);
+        map.set(mo, (map.get(mo) || 0) + 1);
+      }
+    });
+    return map;
+  }, [form.fromDate, form.toDate, form.isHalfDay, holidayDatesSet]);
+
+  const earnedMonthConflicts = useMemo(() => {
+    const conflicts: { month: string; used: number; requested: number; remaining: number }[] = [];
+    requestedDaysByMonth.forEach((reqAmt, mo) => {
+      const used = earnedUsedByMonthAll.get(mo) || 0;
+      if (used + reqAmt > monthlyEarnedQuota) {
+        conflicts.push({
+          month: mo,
+          used,
+          requested: reqAmt,
+          remaining: Math.max(0, monthlyEarnedQuota - used),
+        });
+      }
+    });
+    return conflicts;
+  }, [requestedDaysByMonth, earnedUsedByMonthAll, monthlyEarnedQuota]);
+
   const remainingMonthEarned = Math.max(0, monthlyEarnedQuota - selectedMonthEarnedUsed);
   const remainingAnnualEarned = Math.max(0, earnedPaidQuota - totalEarnedUsed);
   const isEarnedConsumed = remainingMonthEarned <= 0 || remainingAnnualEarned <= 0;
@@ -245,47 +311,33 @@ export function LeaveManagementPage() {
     ? countEffectiveLeaveDays(form.fromDate, form.toDate || form.fromDate, form.isHalfDay, holidayDatesSet, rawRequestedDays)
     : 0;
   const isZeroWorkingLeaveDays = Boolean(form.fromDate && (form.isHalfDay || form.toDate) && requestedDays === 0);
-  const isEarnedDaysExceeded = form.type === 'Earned' && requestedDays > remainingMonthEarned;
+  const isEarnedDaysExceeded = form.type === 'Earned' && (
+    form.fromDate
+      ? (earnedMonthConflicts.length > 0 || (requestedDays > remainingAnnualEarned))
+      : remainingMonthEarned <= 0
+  );
 
-  // Check if currently selected category in form.type is consumed or exceeded
-  const isCurrentCategoryConsumed = (form.type === 'Sick' && isSickConsumed) || (form.type === 'Earned' && (isEarnedConsumed || isEarnedDaysExceeded));
+  // Only Earned enforces paid quota block; extra Sick leaves are allowed as payroll-deductible per policy
+  const isCurrentCategoryConsumed = form.type === 'Earned' && (remainingAnnualEarned <= 0 || isEarnedDaysExceeded);
 
   const activeWarning = useMemo(() => {
     if (quotaWarning) return quotaWarning;
-    if (form.type === 'Sick' && isSickConsumed) {
-      return `Paid Sick Leave quota is exhausted! You have consumed all ${sickPaidQuota} paid Sick Leaves for this year (${totalSickUsed}/${sickPaidQuota} used). You cannot apply for Sick Leave. Please switch to Casual Leave (payroll-deductible).`;
-    }
     if (form.type === 'Earned') {
       if (remainingAnnualEarned <= 0) {
         return `Annual Paid Earned Leave quota is exhausted! You have consumed all ${earnedPaidQuota} paid Earned Leaves for this year (${totalEarnedUsed}/${earnedPaidQuota} used). Please switch to Casual Leave.`;
       }
-      if (remainingMonthEarned <= 0) {
-        return `Paid Earned Leave quota is consumed for ${selectedMonthFormatted}! You have already used your 1 paid Earned Leave for this month (${selectedMonthEarnedUsed}/1 used). Earned leaves cannot be carry-forwarded (1 paid day/month). Please switch to Casual Leave.`;
+      if (earnedMonthConflicts.length > 0) {
+        const first = earnedMonthConflicts[0];
+        return `Paid Earned Leave quota is strictly ${monthlyEarnedQuota} day(s) per month (cannot be carry forwarded). Month ${first.month} has ${first.remaining} day left (${first.used}/${monthlyEarnedQuota} used), but ${first.requested} day(s) were requested. Apply up to ${first.remaining} day under Earned and the rest under Casual Leave.`;
       }
-      if (isEarnedDaysExceeded) {
-        return `Requested duration (${requestedDays} day${requestedDays > 1 ? 's' : ''}) exceeds available Paid Earned Leave (${remainingMonthEarned} day left for ${selectedMonthFormatted}). Earned leaves are strictly 1 paid day per month (cannot be carry forwarded). Please apply for ${remainingMonthEarned} day under Earned and the rest under Casual Leave.`;
+      if (!form.fromDate && remainingMonthEarned <= 0) {
+        return `Paid Earned Leave quota is already used for ${selectedMonthFormatted} (${selectedMonthEarnedUsed}/${monthlyEarnedQuota} used). Pick dates in another month with available quota or switch to Casual Leave.`;
       }
     }
     return null;
-  }, [quotaWarning, form.type, isSickConsumed, isEarnedConsumed, isEarnedDaysExceeded, requestedDays, sickPaidQuota, totalSickUsed, remainingAnnualEarned, earnedPaidQuota, totalEarnedUsed, selectedMonthFormatted, selectedMonthEarnedUsed, remainingMonthEarned]);
+  }, [quotaWarning, form.type, form.fromDate, remainingAnnualEarned, earnedPaidQuota, totalEarnedUsed, earnedMonthConflicts, monthlyEarnedQuota, remainingMonthEarned, selectedMonthFormatted, selectedMonthEarnedUsed]);
 
   const handleSelectType = (t: LeaveType) => {
-    if (t === 'Sick' && isSickConsumed) {
-      setQuotaWarning(
-        `Paid Sick Leave quota is exhausted! You have consumed all ${sickPaidQuota} paid Sick Leaves for this year (${totalSickUsed}/${sickPaidQuota} used). You cannot select Sick Leave. Please apply under Casual Leave (payroll-deductible).`
-      );
-      return;
-    }
-
-    if (t === 'Earned' && isEarnedConsumed) {
-      const msg = remainingAnnualEarned <= 0
-        ? `Annual Paid Earned Leave quota is exhausted! You have consumed all ${earnedPaidQuota} paid Earned Leaves for this year (${totalEarnedUsed}/${earnedPaidQuota} used). You cannot select Earned Leave. Please apply under Casual Leave.`
-        : `Paid Earned Leave quota is consumed for ${selectedMonthFormatted}! You have already used your 1 paid Earned Leave for this month (${selectedMonthEarnedUsed}/1 used). Earned leaves cannot be carry-forwarded (1 paid day per month). You cannot select Earned Leave. Please apply under Casual Leave.`;
-      setQuotaWarning(msg);
-      return;
-    }
-
-    // If not consumed, select category and clear warning
     setQuotaWarning(null);
     setForm(f => ({ ...f, type: t }));
   };
@@ -296,18 +348,15 @@ export function LeaveManagementPage() {
       setQuotaWarning('Selected date(s) fall entirely on company holidays / weekly offs. No working leave days are needed.');
       return;
     }
-    if (isCurrentCategoryConsumed) {
-      setQuotaWarning(`Cannot submit: Paid quota for ${form.type} Leave is consumed or exceeded. Please switch to Casual Leave.`);
-      return;
-    }
     const days = requestedDays;
     if (form.type === 'Earned') {
-      if (selectedMonthEarnedUsed >= monthlyEarnedQuota) {
-        setQuotaWarning(`Cannot submit: Paid Earned Leave quota (${monthlyEarnedQuota} day/month) is already exhausted for ${selectedMonthFormatted}! Additional leaves in the same month must be Casual Leave (payroll-deductible).`);
+      if (remainingAnnualEarned <= 0 || days > remainingAnnualEarned) {
+        setQuotaWarning(`Cannot submit: Annual Paid Earned Leave quota remaining is ${remainingAnnualEarned} day(s) (${totalEarnedUsed}/${earnedPaidQuota} used). Additional leaves must be applied as Casual Leave.`);
         return;
       }
-      if (days > remainingMonthEarned) {
-        setQuotaWarning(`Cannot submit: Paid Earned Leave is strictly ${monthlyEarnedQuota} day(s) per month (cannot be carry forwarded). Only ${remainingMonthEarned} day remains for ${selectedMonthFormatted}, but you requested ${days} day(s). Please apply for ${remainingMonthEarned} day under Earned and the rest under Casual Leave.`);
+      if (earnedMonthConflicts.length > 0) {
+        const first = earnedMonthConflicts[0];
+        setQuotaWarning(`Cannot submit: Paid Earned Leave is strictly ${monthlyEarnedQuota} day(s) per month (cannot be carry forwarded). Only ${first.remaining} day remains for ${first.month}, but you requested ${first.requested} day(s).`);
         return;
       }
     }
@@ -335,56 +384,73 @@ export function LeaveManagementPage() {
   };
 
   const handleCancel = async (id: string) => {
-    await deleteLeaveRequest(id);
+    try {
+      await deleteLeaveRequest(id);
+    } catch (err: any) {
+      alert(err?.message || 'Failed to cancel leave request.');
+    }
   };
 
   const handleApprove = async (req: LeaveRequest) => {
-    // 1. Update leave status
-    await updateLeaveRequest(req.id, {
-      status: 'Approved',
-      reviewedBy: currentUser?.name || currentUserRole || 'Admin',
-      reviewedOn: new Date().toISOString().slice(0, 10),
-      reviewNote: '',
-    });
+    try {
+      // 1. Update leave status
+      await updateLeaveRequest(req.id, {
+        status: 'Approved',
+        reviewedBy: currentUser?.name || currentUserRole || 'Admin',
+        reviewedOn: new Date().toISOString().slice(0, 10),
+        reviewNote: '',
+      });
 
-    // 2. Auto-sync attendance records for each non-holiday leave day
-    const leaveDays = expandLeaveDates(req.fromDate, req.toDate || req.fromDate).filter(d => !holidayDatesSet.has(d));
-    const existingByDate = new Map<string, any>();
-    attendance
-      .filter((a: any) => (a.staffId || a.staff_id) === req.staffId)
-      .forEach((a: any) => existingByDate.set(a.date, a));
+      // 2. Auto-sync attendance records for each non-holiday leave day
+      const leaveDays = expandLeaveDates(req.fromDate, req.toDate || req.fromDate).filter(d => !holidayDatesSet.has(d));
+      const existingByDate = new Map<string, any>();
+      attendance
+        .filter((a: any) => (a.staffId || a.staff_id) === req.staffId)
+        .forEach((a: any) => existingByDate.set(a.date, a));
 
-    const attStatus = req.isHalfDay ? `Half Day (${req.halfDaySession || '1st Half'})` : 'Leave';
-    for (const d of leaveDays) {
-      const existingRec = existingByDate.get(d);
-      if (!existingRec) {
-        await addAttendance({
-          staffId: req.staffId,
-          staffName: req.staffName,
-          date: d,
-          status: attStatus,
-          checkIn: '',
-          checkOut: '',
-        });
-      } else if (
-        (existingRec.status === 'Absent' || existingRec.status === 'Unmarked') &&
-        (!existingRec.punches || existingRec.punches.length === 0)
-      ) {
-        await updateAttendance(existingRec.id, { status: attStatus });
+      const attStatus = req.isHalfDay ? 'Half Day' : 'Leave';
+      const attNote = req.isHalfDay && req.halfDaySession ? `Approved Half Day (${req.halfDaySession})` : undefined;
+      for (const d of leaveDays) {
+        const existingRec = existingByDate.get(d);
+        if (!existingRec) {
+          await addAttendance({
+            staffId: req.staffId,
+            staffName: req.staffName,
+            date: d,
+            status: attStatus,
+            checkIn: '',
+            checkOut: '',
+            ...(attNote ? { warningNote: attNote, warning_note: attNote } : {}),
+          });
+        } else if (
+          (existingRec.status === 'Absent' || existingRec.status === 'Unmarked') &&
+          (!existingRec.punches || existingRec.punches.length === 0)
+        ) {
+          await updateAttendance(existingRec.id, {
+            status: attStatus,
+            ...(attNote ? { warningNote: attNote, warning_note: attNote } : {}),
+          });
+        }
       }
+    } catch (err: any) {
+      alert(err?.message || 'Failed to approve leave request.');
     }
   };
 
   const handleReject = async () => {
     if (!rejectTarget) return;
-    await updateLeaveRequest(rejectTarget.id, {
-      status: 'Rejected',
-      reviewedBy: currentUser?.name || currentUserRole || 'Admin',
-      reviewedOn: new Date().toISOString().slice(0, 10),
-      reviewNote: rejectNote.trim(),
-    });
-    setRejectTarget(null);
-    setRejectNote('');
+    try {
+      await updateLeaveRequest(rejectTarget.id, {
+        status: 'Rejected',
+        reviewedBy: currentUser?.name || currentUserRole || 'Admin',
+        reviewedOn: new Date().toISOString().slice(0, 10),
+        reviewNote: rejectNote.trim(),
+      });
+      setRejectTarget(null);
+      setRejectNote('');
+    } catch (err: any) {
+      alert(err?.message || 'Failed to reject leave request.');
+    }
   };
 
   const staffBalancesMap = useMemo(() => {
@@ -475,7 +541,7 @@ export function LeaveManagementPage() {
           <p className="text-sm text-gray-500">Apply for leave, track status, and manage approvals.</p>
         </div>
         <div className="flex items-center gap-3">
-          {isAdminOrManager && pendingCount > 0 && (
+          {canApproveReject && pendingCount > 0 && (
             <div className="flex items-center gap-1.5 bg-amber-50 border border-amber-200 text-amber-700 px-3 py-1.5 rounded-xl text-xs font-bold">
               <AlertCircle className="w-3.5 h-3.5" />
               {pendingCount} Pending
@@ -514,7 +580,7 @@ export function LeaveManagementPage() {
         >
           My Leaves
         </button>
-        {isAdminOrManager && (
+        {canApproveReject && (
           <button
             onClick={() => setActiveTab('all')}
             className={`px-5 py-2 rounded-xl text-sm font-bold transition-all flex items-center gap-2 cursor-pointer ${activeTab === 'all' ? 'bg-white/80 text-primary shadow-sm border border-white/80' : 'text-gray-500 hover:text-gray-800'}`}
@@ -525,7 +591,7 @@ export function LeaveManagementPage() {
             )}
           </button>
         )}
-        {isAdminOrManager && (
+        {canViewBalances && (
           <button
             onClick={() => setActiveTab('balances')}
             className={`px-5 py-2 rounded-xl text-sm font-bold transition-all flex items-center gap-2 cursor-pointer ${activeTab === 'balances' ? 'bg-white/80 text-primary shadow-sm border border-white/80' : 'text-gray-500 hover:text-gray-800'}`}
@@ -643,7 +709,7 @@ export function LeaveManagementPage() {
       )}
 
       {/* ══════════ ADMIN / LEAVE REQUESTS TAB ══════════ */}
-      {activeTab === 'all' && isAdminOrManager && (
+      {activeTab === 'all' && canApproveReject && (
         <div className="space-y-5">
           {/* Filters */}
           <div className="glass-panel border border-white/60 rounded-[1.5rem] bg-white/40 backdrop-blur-md p-4">
@@ -744,7 +810,7 @@ export function LeaveManagementPage() {
                           </td>
                           <td className="py-4 px-6 text-center">
                             {req.status === 'Pending' ? (
-                              (canApproveReject && !((req.staffId || (req as any).staff_id) === currentStaff?.id && currentUserRole === 'Manager')) ? (
+                              (canApproveReject && !((req.staffId || (req as any).staff_id) === currentStaff?.id && currentUserRole !== 'Admin')) ? (
                                 <div className="flex items-center justify-center gap-2">
                                   <button
                                     onClick={() => handleApprove(req)}
@@ -761,7 +827,7 @@ export function LeaveManagementPage() {
                                 </div>
                               ) : (
                                 <span className="text-[10px] text-amber-600 font-semibold bg-amber-50 px-2 py-0.5 rounded-full border border-amber-200">
-                                  {(req.staffId || (req as any).staff_id) === currentStaff?.id && currentUserRole === 'Manager' ? 'Pending Admin Review' : 'Pending Review'}
+                                  {(req.staffId || (req as any).staff_id) === currentStaff?.id && currentUserRole !== 'Admin' ? 'Pending Admin Review' : 'Pending Review'}
                                 </span>
                               )
                             ) : req.reviewNote ? (
@@ -782,7 +848,7 @@ export function LeaveManagementPage() {
       )}
 
       {/* ══════════ LEAVE BALANCES TAB ══════════ */}
-      {activeTab === 'balances' && isAdminOrManager && (
+      {activeTab === 'balances' && canViewBalances && (
         <div className="space-y-5">
           {/* Header row with reset button */}
           <div className="flex items-center justify-between gap-4">
@@ -941,7 +1007,7 @@ export function LeaveManagementPage() {
                   {(['Casual', 'Sick', 'Earned'] as LeaveType[]).map(t => {
                     const lc = LEAVE_COLORS[t];
                     const isSelected = form.type === t;
-                    const isConsumed = (t === 'Sick' && isSickConsumed) || (t === 'Earned' && isEarnedConsumed);
+                    const isConsumed = t === 'Earned' && (remainingAnnualEarned <= 0 || (Boolean(form.fromDate) && isEarnedDaysExceeded));
 
                     return (
                       <button
@@ -949,13 +1015,13 @@ export function LeaveManagementPage() {
                         type="button"
                         onClick={() => handleSelectType(t)}
                         className={`relative p-2.5 rounded-2xl border-2 text-center transition-all flex flex-col items-center justify-between gap-1.5 cursor-pointer ${
-                          isConsumed 
+                          isConsumed && isSelected
                             ? 'border-dashed border-rose-300/80 bg-rose-50/40 hover:bg-rose-50 hover:border-rose-400 text-gray-500' 
                             : isSelected 
                               ? `${lc.bg} ${lc.text} ${lc.border} shadow-sm ring-2 ring-primary/20` 
                               : 'border-gray-200/70 bg-white/60 text-gray-600 hover:border-gray-300 hover:bg-gray-50'
                         }`}
-                        title={isConsumed ? `Paid ${t} leaves consumed. Click to view warning.` : undefined}
+                        title={t === 'Sick' && isSickConsumed ? 'Paid Sick leave quota exhausted; extra days are payroll-deductible.' : undefined}
                       >
                         <div className="flex items-center gap-1.5">
                           {isConsumed && <Lock className="w-3.5 h-3.5 text-rose-500 flex-shrink-0" />}
@@ -973,19 +1039,19 @@ export function LeaveManagementPage() {
                         {t === 'Sick' && (
                           <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
                             isSickConsumed 
-                              ? 'text-rose-700 bg-rose-100/90' 
+                              ? 'text-amber-700 bg-amber-100/90' 
                               : 'text-emerald-700 bg-emerald-100/80'
                           }`}>
-                            {isSickConsumed ? '0 Left · Consumed' : `${remainingSickPaid} Paid Left`}
+                            {isSickConsumed ? '0 Paid · Deductible' : `${remainingSickPaid} Paid Left`}
                           </span>
                         )}
                         {t === 'Earned' && (
                           <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
                             isEarnedConsumed 
-                              ? 'text-rose-700 bg-rose-100/90' 
+                              ? 'text-amber-700 bg-amber-100/90' 
                               : 'text-emerald-700 bg-emerald-100/80'
                           }`}>
-                            {isEarnedConsumed ? '0 Left · Consumed' : `${remainingMonthEarned} Paid Left`}
+                            {isEarnedConsumed ? `0 Left (${selectedMonthStr})` : `${remainingMonthEarned} Paid Left`}
                           </span>
                         )}
                       </button>
@@ -1117,22 +1183,15 @@ export function LeaveManagementPage() {
                   {/* Informative notice if requested days exceed remaining paid balance */}
                   {!isCurrentCategoryConsumed && (() => {
                     const days = requestedDays;
-                    if (form.type === 'Earned' && days > remainingMonthEarned && remainingMonthEarned > 0) {
+                    if (form.type === 'Sick' && days > remainingSickPaid) {
+                      const deductibleDays = Math.max(0, days - remainingSickPaid);
                       return (
                         <div className="p-3 bg-amber-50/90 border border-amber-200 rounded-xl flex items-center gap-2.5 text-amber-800 text-xs font-medium">
                           <AlertCircle className="w-4 h-4 text-amber-600 flex-shrink-0" />
                           <span>
-                            <strong>Notice:</strong> You have {remainingMonthEarned} paid Earned Leave left for {selectedMonthFormatted}. The remaining {days - remainingMonthEarned} day(s) will be payroll-deductible.
-                          </span>
-                        </div>
-                      );
-                    }
-                    if (form.type === 'Sick' && days > remainingSickPaid && remainingSickPaid > 0) {
-                      return (
-                        <div className="p-3 bg-amber-50/90 border border-amber-200 rounded-xl flex items-center gap-2.5 text-amber-800 text-xs font-medium">
-                          <AlertCircle className="w-4 h-4 text-amber-600 flex-shrink-0" />
-                          <span>
-                            <strong>Notice:</strong> You have {remainingSickPaid} paid Sick Leave(s) left. The remaining {days - remainingSickPaid} day(s) will be payroll-deductible.
+                            {remainingSickPaid > 0
+                              ? <><strong>Notice:</strong> You have {remainingSickPaid} paid Sick Leave(s) left. The remaining {deductibleDays} day(s) will be payroll-deductible.</>
+                              : <><strong>Notice:</strong> All {sickPaidQuota} paid Sick Leave(s) for this FY have been used. This {days} day(s) request will be payroll-deductible.</>}
                           </span>
                         </div>
                       );

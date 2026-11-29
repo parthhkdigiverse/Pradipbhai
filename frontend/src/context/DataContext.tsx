@@ -2196,7 +2196,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
         return next;
       });
       return norm;
-    } catch {
+    } catch (err: any) {
+      if (err?.status >= 400) throw err;
       const norm = normalizeLeaveRequest({ ...leaveData, id: leaveData.id || `leave-${Date.now()}` });
       setLeaveRequests(prev => {
         const next = [norm, ...prev];
@@ -2208,7 +2209,11 @@ export function DataProvider({ children }: { children: ReactNode }) {
   };
 
   const deleteLeaveRequest = async (id: string) => {
-    try { await apiFetch(`${API_BASE_URL}/leaves/requests/${id}`, { method: 'DELETE' }); } catch {}
+    try {
+      await apiFetch(`${API_BASE_URL}/leaves/requests/${id}`, { method: 'DELETE' });
+    } catch (err: any) {
+      if (err?.status >= 400) throw err;
+    }
     setLeaveRequests(prev => {
       const next = prev.filter(r => r.id !== id);
       saveCache('cache_leave_requests', next);
@@ -2239,7 +2244,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
         return next;
       });
       return norm;
-    } catch {
+    } catch (err: any) {
+      if (err?.status >= 400) throw err;
       setLeaveRequests(prev => {
         const next = prev.map(r => r.id === id ? normalizeLeaveRequest({ ...r, ...updateData }) : r);
         saveCache('cache_leave_requests', next);
