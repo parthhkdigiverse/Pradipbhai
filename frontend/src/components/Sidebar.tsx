@@ -89,30 +89,43 @@ export function Sidebar({
   // Search state
   const [searchQuery, setSearchQuery] = useState('');
   
-  const allItems = [
-    { name: 'Dashboard', group: 'Main' },
-    { name: 'Jobs', group: 'Production' },
-    { name: 'Product', group: 'Production' },
-    { name: 'Vendors', group: 'Production' },
-    { name: 'Staff', group: 'HR' },
-    { name: 'Attendance', group: 'HR' },
-    { name: 'Work Logs', group: 'HR' },
-    { name: 'Daily Progress', group: 'HR' },
-    { name: 'Employee of the Month', group: 'HR' },
-    { name: 'Payroll', group: 'HR' },
-    { name: 'Leaves', group: 'HR' },
-    { name: 'Holidays', group: 'HR' },
-    { name: 'Clients', group: 'Sales' },
-    { name: 'Leads', group: 'Sales' },
-    { name: 'Invoices', group: 'Finance' },
-    { name: 'Social Media', group: 'Main' },
-    { name: 'Reports', group: 'Main' },
-    { name: 'Security', group: 'Main' },
-    { name: 'Settings', group: 'Main' },
+  const allItems: { name: string; group: string; key: string; keywords?: string }[] = [
+    { name: 'Dashboard', group: 'Main', key: 'dashboard' },
+    { name: 'Projects', group: 'Production', key: 'projects' },
+    { name: 'Jobs', group: 'Production', key: 'jobs' },
+    { name: 'Product', group: 'Production', key: 'catalog', keywords: 'catalog products' },
+    { name: 'Vendors', group: 'Production', key: 'vendors' },
+    { name: 'Staff', group: 'HR', key: 'staff' },
+    { name: 'Attendance', group: 'HR', key: 'attendance' },
+    { name: 'Work Logs', group: 'HR', key: 'worklogs' },
+    { name: 'Daily Progress', group: 'HR', key: 'daily-progress' },
+    { name: 'Employee of the Month', group: 'HR', key: 'employee-of-month' },
+    { name: 'Payroll', group: 'HR', key: 'payroll' },
+    { name: 'Leaves', group: 'HR', key: 'leaves' },
+    { name: 'Holidays', group: 'HR', key: 'holidays' },
+    { name: 'Clients', group: 'Sales', key: 'clients' },
+    { name: 'Leads', group: 'Sales', key: 'leads' },
+    { name: 'Invoices', group: 'Finance', key: 'invoices' },
+    { name: 'Social Media', group: 'Main', key: 'social' },
+    { name: 'Chat', group: 'Main', key: 'chat' },
+    { name: 'Reports', group: 'Main', key: 'reports' },
+    { name: 'Roles & Permissions', group: 'Security', key: 'permissions', keywords: 'security permissions' },
+    { name: 'Restrictions', group: 'Security', key: 'restrictions', keywords: 'security ip geo time' },
+    { name: 'Settings', group: 'Main', key: 'settings' },
+    { name: 'Profile', group: 'Account', key: 'profile' },
   ];
 
-  const suggestions = searchQuery 
-    ? allItems.filter(item => item.name.toLowerCase().includes(searchQuery.toLowerCase()))
+  const q = searchQuery.trim().toLowerCase();
+  const suggestions = q
+    ? allItems.filter((item) => {
+        const allowed = item.key === 'profile' || hasTabPermission(currentUserRole, item.key);
+        if (!allowed) return false;
+        return (
+          item.name.toLowerCase().includes(q) ||
+          item.group.toLowerCase().includes(q) ||
+          Boolean(item.keywords && item.keywords.toLowerCase().includes(q))
+        );
+      })
     : [];
 
   return (
@@ -192,22 +205,19 @@ export function Sidebar({
               {searchQuery && (
                 <div className="absolute top-full left-0 right-0 mt-2 bg-white/90 backdrop-blur-xl shadow-lg rounded-xl overflow-hidden py-1 z-[100] border border-gray-200">
                   {suggestions.length > 0 ? (
-                    suggestions.map((item, idx) => {
-                      const pageKey = item.name.toLowerCase() === 'dashboard' ? 'dashboard' : item.name.toLowerCase().replace(/\s+/g, '-');
-                      return (
-                        <button 
-                          key={idx} 
-                          onClick={() => {
-                            navigateTo(pageKey);
-                            setSearchQuery('');
-                          }} 
-                          className="flex flex-col px-3 py-2 hover:bg-gray-100 transition-colors text-left w-full"
-                        >
-                          <span className="text-sm font-medium text-gray-800">{item.name}</span>
-                          <span className="text-[10px] text-gray-500">{item.group}</span>
-                        </button>
-                      );
-                    })
+                    suggestions.map((item) => (
+                      <button
+                        key={item.key}
+                        onClick={() => {
+                          navigateTo(item.key);
+                          setSearchQuery('');
+                        }}
+                        className="flex flex-col px-3 py-2 hover:bg-gray-100 transition-colors text-left w-full"
+                      >
+                        <span className="text-sm font-medium text-gray-800">{item.name}</span>
+                        <span className="text-[10px] text-gray-500">{item.group}</span>
+                      </button>
+                    ))
                   ) : (
                     <div className="px-3 py-2 text-sm text-gray-500">No matches found</div>
                   )}
