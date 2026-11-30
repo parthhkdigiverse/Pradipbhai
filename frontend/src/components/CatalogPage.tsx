@@ -2,11 +2,13 @@ import { useState, useMemo, useEffect } from 'react';
 import { Search, Plus, Edit, Trash2, Box, X, Clock, AlertCircle } from 'lucide-react';
 import { useData } from '../context/DataContext';
 import { useConfirm } from '../context/ConfirmContext';
+import { useToast } from '../context/ToastContext';
 import { SearchableSelect } from './SearchableSelect';
 import { Pagination } from './Pagination';
 
 export function CatalogPage() {
   const { confirm } = useConfirm();
+  const toast = useToast();
   const { products, addProduct, updateProduct, deleteProduct, currentUserRole, hasPermission } = useData();
   const isEmployee = currentUserRole !== 'Admin' && currentUserRole !== 'Manager';
   const canManageProducts = hasPermission(currentUserRole, 'Manage Products');
@@ -135,7 +137,7 @@ export function CatalogPage() {
       try {
         await deleteProduct(id);
       } catch (err: any) {
-        alert(err?.message || 'Failed to delete product. Please try again.');
+        toast.error(err?.message || 'Failed to delete product. Please try again.');
       }
     }
   };

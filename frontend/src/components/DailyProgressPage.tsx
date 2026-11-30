@@ -1,11 +1,13 @@
 import { useState, useMemo } from "react";
 import { useData } from "../context/DataContext";
+import { useToast } from "../context/ToastContext";
 import { 
   Search, Filter, CheckCircle2, Clock, X, Star, AlertCircle, MessageSquare, Activity, 
   Award, BarChart3, ChevronRight, Calendar, ShieldCheck, FileCheck, UserCheck
 } from "lucide-react";
 
 export function DailyProgressPage() {
+  const toast = useToast();
   const { dailyProgressRecords: records, updateDailyProgress, currentUserRole, currentUser, hasPermission, jobs, staff, workLogs, leaveRequests } = useData();
   const canVerifyRate = hasPermission(currentUserRole, 'Verify & Rate Reports');
   const isAdminOrManager = currentUserRole === 'Admin' || currentUserRole === 'Manager';
@@ -297,7 +299,7 @@ export function DailyProgressPage() {
       setVerifyModalOpen(false);
       setSelectedRecord(null);
     } catch (err: any) {
-      alert(err?.message || 'Failed to save report verification.');
+      toast.error(err?.message || 'Failed to save report verification.');
     }
   };
 

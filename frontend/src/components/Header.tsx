@@ -1,6 +1,7 @@
 import { Menu, Bell, Clock, X, User, LogOut, ArrowRightLeft, AlertTriangle, Briefcase, Calendar, Sparkles, ArrowRight, MapPin, AlertCircle } from 'lucide-react';
 import { useData } from '../context/DataContext';
 import { useSettings } from '../context/SettingsContext';
+import { useToast } from '../context/ToastContext';
 import { calculateLatePunchIn } from '../utils/attendanceUtils';
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
@@ -19,6 +20,7 @@ export function Header({
   isMobileOpen?: boolean;
   setIsMobileOpen?: (val: boolean | ((prev: boolean) => boolean)) => void;
 }) {
+  const toast = useToast();
   const { isPunchedIn, setIsPunchedIn, punchInTime, setPunchInTime, activeJobTracker, setActiveJobTracker, jobs, updateJob, addWorkLog, addAttendance, updateAttendance, attendance, currentUserRole, currentUser, staff, hasPermission, leaveRequests, dailyProgressRecords, addDailyProgress, updateDailyProgress, isPunchInModalOpen, setIsPunchInModalOpen, fieldDuties } = useData();
   const { officeStartTime, lateBufferMinutes, enableLatePenalty, latePenaltyAction, latePenaltyAmount } = useSettings();
   const isAdmin = (currentUserRole || '').toLowerCase() === 'admin';
@@ -474,7 +476,7 @@ export function Header({
           });
         }
       } catch (err: any) {
-        alert(err?.message || 'Unable to save punch-out due to access restrictions.');
+        toast.error(err?.message || 'Unable to save punch-out due to access restrictions.');
       }
 
       // Auto-sync Daily Progress report for today
@@ -615,7 +617,7 @@ export function Header({
         setShowManagerPinModal(true);
       } else {
         setPunchError(msg);
-        if (!showManagerPinModal) alert(msg);
+        if (!showManagerPinModal) toast.error(msg);
       }
     }
   };

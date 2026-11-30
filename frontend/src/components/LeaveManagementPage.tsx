@@ -4,6 +4,7 @@ import {
   ChevronDown, User, AlertCircle, Sliders, RotateCcw, AlertTriangle, Lock
 } from 'lucide-react';
 import { useData } from '../context/DataContext';
+import { useToast } from '../context/ToastContext';
 import type { LeaveRequest, LeaveBalance } from '../context/DataContext';
 import {
   getFYStartYear,
@@ -66,6 +67,7 @@ const emptyForm = () => ({
 });
 
 export function LeaveManagementPage() {
+  const toast = useToast();
   const {
     staff,
     leaveRequests,
@@ -387,7 +389,7 @@ export function LeaveManagementPage() {
     try {
       await deleteLeaveRequest(id);
     } catch (err: any) {
-      alert(err?.message || 'Failed to cancel leave request.');
+      toast.error(err?.message || 'Failed to cancel leave request.');
     }
   };
 
@@ -433,7 +435,7 @@ export function LeaveManagementPage() {
         }
       }
     } catch (err: any) {
-      alert(err?.message || 'Failed to approve leave request.');
+      toast.error(err?.message || 'Failed to approve leave request.');
     }
   };
 
@@ -449,7 +451,7 @@ export function LeaveManagementPage() {
       setRejectTarget(null);
       setRejectNote('');
     } catch (err: any) {
-      alert(err?.message || 'Failed to reject leave request.');
+      toast.error(err?.message || 'Failed to reject leave request.');
     }
   };
 

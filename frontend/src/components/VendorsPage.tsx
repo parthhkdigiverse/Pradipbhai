@@ -2,11 +2,13 @@ import { useState, useMemo, useEffect } from 'react';
 import { Plus, Search, Edit, X, Printer, Trash2, AlertCircle } from 'lucide-react';
 import { useData } from '../context/DataContext';
 import { useConfirm } from '../context/ConfirmContext';
+import { useToast } from '../context/ToastContext';
 import { SearchableSelect } from './SearchableSelect';
 import { Pagination } from './Pagination';
 
 export function VendorsPage() {
   const { confirm } = useConfirm();
+  const toast = useToast();
   const { vendors, addVendor, updateVendor, deleteVendor, currentUserRole, hasPermission } = useData();
   const canManageVendors = hasPermission(currentUserRole, 'Manage Vendors');
   const [searchTerm, setSearchTerm] = useState('');
@@ -131,7 +133,7 @@ export function VendorsPage() {
       try {
         await deleteVendor(id);
       } catch (err: any) {
-        alert(err?.message || 'Failed to delete vendor. Please try again.');
+        toast.error(err?.message || 'Failed to delete vendor. Please try again.');
       }
     }
   };

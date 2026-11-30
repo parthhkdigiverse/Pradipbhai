@@ -31,6 +31,7 @@ import { ThemeProvider } from './context/ThemeProvider';
 import { SettingsProvider } from './context/SettingsContext';
 import { DataProvider, useData } from './context/DataContext';
 import { ConfirmProvider } from './context/ConfirmContext';
+import { ToastProvider } from './context/ToastContext';
 
 function AppContent() {
   const navigate = useNavigate();
@@ -145,9 +146,11 @@ function App() {
     <ThemeProvider>
       <SettingsProvider>
         <DataProvider>
-          <ConfirmProvider>
-            <AppContent />
-          </ConfirmProvider>
+          <ToastProvider>
+            <ConfirmProvider>
+              <AppContent />
+            </ConfirmProvider>
+          </ToastProvider>
         </DataProvider>
       </SettingsProvider>
     </ThemeProvider>

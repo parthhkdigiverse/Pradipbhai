@@ -1,6 +1,7 @@
 import { useState, useMemo, useEffect, useRef } from 'react';
 import { Search, Calculator, IndianRupee, FileText, X, CheckCircle, Calendar, RefreshCw } from 'lucide-react';
 import { useData } from '../context/DataContext';
+import { useToast } from '../context/ToastContext';
 import { SearchableSelect } from './SearchableSelect';
 import {
   getFYStartYear,
@@ -12,6 +13,7 @@ import {
 } from '../utils/leavePayrollUtils';
 
 export function PayrollPage() {
+  const toast = useToast();
   const { 
     staff, 
     attendance, 
@@ -728,7 +730,7 @@ export function PayrollPage() {
       } catch (e: any) {
         console.error('Failed to sync payroll update to backend', e);
         setPayroll(prevSnapshot);
-        alert(e?.message || 'Failed to save payroll update.');
+        toast.error(e?.message || 'Failed to save payroll update.');
       }
     } else {
       const emp = staff.find(s => s.id === staffId);
@@ -767,7 +769,7 @@ export function PayrollPage() {
       } catch (e: any) {
         console.error('Failed to sync new payroll record to backend', e);
         setPayroll(prevSnapshot);
-        alert(e?.message || 'Failed to create payroll record.');
+        toast.error(e?.message || 'Failed to create payroll record.');
       }
     }
   };
@@ -824,7 +826,7 @@ export function PayrollPage() {
     try {
       await bulkUpsertPayroll(recordsToUpsert);
     } catch (e: any) {
-      alert(e?.message || 'Failed to mark payroll records as paid.');
+      toast.error(e?.message || 'Failed to mark payroll records as paid.');
     }
   };
 

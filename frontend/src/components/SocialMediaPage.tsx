@@ -3,12 +3,14 @@ import { Megaphone, Calendar as CalendarIcon, Plus, X, Maximize, Minimize, Searc
 import { useSettings } from '../context/SettingsContext';
 import { useData } from '../context/DataContext';
 import { useConfirm } from '../context/ConfirmContext';
+import { useToast } from '../context/ToastContext';
 import { formatDate } from '../utils/dateFormatter';
 import { SearchableSelect } from './SearchableSelect';
 
 export function SocialMediaPage() {
   const { dateFormat } = useSettings();
   const { confirm } = useConfirm();
+  const toast = useToast();
   const { clients, projects, updateProject, addProject, deleteProject, currentUserRole, hasPermission } = useData();
   const canManageSM = hasPermission(currentUserRole, 'Manage Social Posts');
   const canDeleteSMProject = canManageSM || hasPermission(currentUserRole, 'Delete Projects');
@@ -35,7 +37,7 @@ export function SocialMediaPage() {
       setNewProjectForm({ name: '', status: 'Active', budget: '', deadline: '' });
       setSelectedClientIdForSM('');
     } catch (err: any) {
-      alert(err?.message || 'Failed to create Social Media project.');
+      toast.error(err?.message || 'Failed to create Social Media project.');
     }
   };
 
@@ -54,7 +56,7 @@ export function SocialMediaPage() {
         handleCloseCalendar();
       }
     } catch (err: any) {
-      alert(err?.message || 'Failed to delete Social Media project.');
+      toast.error(err?.message || 'Failed to delete Social Media project.');
     }
   };
   
@@ -173,7 +175,7 @@ export function SocialMediaPage() {
       return true;
     } catch (err: any) {
       setActiveProject(prevSnapshot);
-      alert(err?.message || 'Failed to save content calendar changes.');
+      toast.error(err?.message || 'Failed to save content calendar changes.');
       return false;
     }
   };

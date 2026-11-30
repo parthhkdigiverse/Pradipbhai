@@ -7,6 +7,7 @@ import {
 import { useSettings } from '../context/SettingsContext';
 import { useData } from '../context/DataContext';
 import { useConfirm } from '../context/ConfirmContext';
+import { useToast } from '../context/ToastContext';
 import { formatDate } from '../utils/dateFormatter';
 import { SearchableSelect } from './SearchableSelect';
 import { Pagination } from './Pagination';
@@ -16,6 +17,7 @@ const DEFAULT_CATEGORIES = ['Hot Lead', 'Warm Lead', 'Cold Lead'];
 export function LeadsPage() {
   const { dateFormat } = useSettings();
   const { confirm } = useConfirm();
+  const toast = useToast();
   const { leads, addLead, updateLead, deleteLead, convertLeadToClient, currentUser, currentUserRole, hasPermission } = useData();
   const canCreateEditLeads = hasPermission(currentUserRole, 'Create/Edit Leads');
   const canDeleteLeads = hasPermission(currentUserRole, 'Delete Leads');
@@ -60,7 +62,7 @@ export function LeadsPage() {
   const handleDeleteCategory = (cat: string) => {
     const usedByLeads = leads.some(l => l.category === cat);
     if (usedByLeads) {
-      alert(`⚠️ Cannot delete "${cat}" — ${leads.filter(l => l.category === cat).length} lead(s) are assigned to this category. Reassign them first.`);
+      toast.warning(`Cannot delete "${cat}" — ${leads.filter(l => l.category === cat).length} lead(s) are assigned to this category. Reassign them first.`);
       return;
     }
     setLeadCategories(prev => prev.filter(c => c !== cat));
@@ -116,7 +118,7 @@ export function LeadsPage() {
   const handleSaveInlineEdit = async () => {
     if (editingRowId && editRowData) {
       if (editRowData.followUpDate && editRowData.followUpDate > todayStr) {
-        alert('Upcoming dates are not allowed for follow-ups. Please select today or a past date.');
+        toast.warning('Upcoming dates are not allowed for follow-ups. Please select today or a past date.');
         return;
       }
       // Find the original lead to see if status changed
@@ -135,7 +137,7 @@ export function LeadsPage() {
       try {
         await updateLead(editingRowId, updatedLead);
       } catch (err: any) {
-        alert(err?.message || 'Failed to update lead.');
+        toast.error(err?.message || 'Failed to update lead.');
         return;
       }
 
@@ -194,7 +196,7 @@ export function LeadsPage() {
       try {
         await updateLead(id, { isHot: !lead.isHot });
       } catch (err: any) {
-        alert(err?.message || 'Failed to update hot lead status.');
+        toast.error(err?.message || 'Failed to update hot lead status.');
       }
     }
   };
@@ -243,7 +245,7 @@ export function LeadsPage() {
   const handleSaveLead = async (e: React.FormEvent) => {
     e.preventDefault();
     if (formData.followUpDate && formData.followUpDate > todayStr) {
-      alert('Upcoming dates are not allowed for follow-ups. Please select today or a past date.');
+      toast.warning('Upcoming dates are not allowed for follow-ups. Please select today or a past date.');
       return;
     }
     try {
@@ -283,7 +285,7 @@ export function LeadsPage() {
       }
       handleCloseModal();
     } catch (err: any) {
-      alert(err?.message || 'Failed to save lead.');
+      toast.error(err?.message || 'Failed to save lead.');
     }
   };
 
@@ -301,7 +303,7 @@ export function LeadsPage() {
       await deleteLead(id);
       setOpenMenuId(null);
     } catch (err: any) {
-      alert(err?.message || 'Failed to delete lead.');
+      toast.error(err?.message || 'Failed to delete lead.');
     }
   };
 
@@ -412,7 +414,7 @@ export function LeadsPage() {
               convertLeadToClient({ ...lead, status: newStatus });
             }
           } catch (err: any) {
-            alert(err?.message || 'Failed to update status.');
+            toast.error(err?.message || 'Failed to update status.');
           }
         }}
         className={`${colorClass} px-2 py-1 rounded text-xs font-semibold border focus:outline-none appearance-none pr-5 relative ${canCreateEditLeads ? 'cursor-pointer' : 'cursor-not-allowed opacity-75'}`}
@@ -720,7 +722,7 @@ export function LeadsPage() {
                                       value={editRowData.followUpDate || ''} 
                                       onChange={e => {
                                         if (e.target.value && e.target.value > todayStr) {
-                                          alert('Upcoming dates are not allowed for follow-ups. Please select today or a past date.');
+                                          toast.warning('Upcoming dates are not allowed for follow-ups. Please select today or a past date.');
                                           return;
                                         }
                                         setEditRowData({...editRowData, followUpDate: e.target.value});
@@ -974,7 +976,7 @@ export function LeadsPage() {
                     value={formData.followUpDate} 
                     onChange={e => {
                       if (e.target.value && e.target.value > todayStr) {
-                        alert('Upcoming dates are not allowed for follow-ups. Please select today or a past date.');
+                        toast.warning('Upcoming dates are not allowed for follow-ups. Please select today or a past date.');
                         return;
                       }
                       setFormData({...formData, followUpDate: e.target.value});

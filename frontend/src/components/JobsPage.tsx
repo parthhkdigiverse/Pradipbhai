@@ -3,6 +3,7 @@ import { Search, Plus, X, Briefcase, Play, Edit, FilterX, Square, Clock, Mail, C
 import { useData, isDesigningJob, isPrintingJob } from '../context/DataContext';
 import { useSettings } from '../context/SettingsContext';
 import { useConfirm } from '../context/ConfirmContext';
+import { useToast } from '../context/ToastContext';
 import { formatDate, parseJobStartTimeMs, formatPrintDays, formatTimelineDiff } from '../utils/dateFormatter';
 import { localDateStr } from '../utils/dateUtils';
 import { calculateLatePunchIn } from '../utils/attendanceUtils';
@@ -343,6 +344,7 @@ export const getRoleCategory = (roleStr?: string): string => {
 
 export function JobsPage() {
   const { confirm } = useConfirm();
+  const toast = useToast();
   const { jobs, addJob, updateJob, deleteJob, staff, clients, vendors, products, activeFilterIntent, setActiveFilterIntent, activeJobTracker, setActiveJobTracker, currentUserRole, currentUser, isPunchedIn, setIsPunchedIn, setPunchInTime, attendance, addAttendance, updateAttendance, hasPermission, openPunchInModal, addWorkLog, setIsPunchInModalOpen, fieldDuties } = useData();
   const { officeStartTime, lateBufferMinutes, enableLatePenalty, latePenaltyAction, latePenaltyAmount, dateFormat } = useSettings();
   const [searchTerm, setSearchTerm] = useState('');
@@ -451,7 +453,7 @@ export function JobsPage() {
       if (targetStaff) {
         const effectiveRole = currentUser?.role || currentUserRole || 'Employee';
         if (!canAssignToRole(effectiveRole, targetStaff.role) && job.teamId !== val) {
-          alert(`Hierarchy restriction: As a ${effectiveRole}, you cannot assign jobs upward to a ${targetStaff.role || 'higher rank'}.`);
+          toast.warning(`Hierarchy restriction: As a ${effectiveRole}, you cannot assign jobs upward to a ${targetStaff.role || 'higher rank'}.`);
           setInlineCell(null);
           return;
         }
@@ -461,13 +463,13 @@ export function JobsPage() {
     if (field === 'dueDate' && val && val !== (job.dueDate || '')) {
       const year = parseInt(val.split('-')[0], 10);
       if (isNaN(year) || year < 2000 || year > 2099) {
-        alert('Please select a valid deadline year between 2000 and 2099.');
+        toast.warning('Please select a valid deadline year between 2000 and 2099.');
         setInlineCell(null);
         return;
       }
       const todayStr = new Date().toISOString().split('T')[0];
       if (val < todayStr) {
-        alert('Deadline cannot be a past date. Please choose today or a future date.');
+        toast.warning('Deadline cannot be a past date. Please choose today or a future date.');
         setInlineCell(null);
         return;
       }
@@ -620,7 +622,7 @@ export function JobsPage() {
     }
 
     if (!openedViaBackend) {
-      alert(`Folder path copied to clipboard!\n${cleanPath}\n\nOpening link attempted: ${fileUrl}\n(If your browser blocks local file:// URLs from web pages, paste the copied path into Finder or File Explorer)`);
+      toast.info(`Folder path copied to clipboard!\n${cleanPath}\n\n(If your browser blocks local file:// URLs from web pages, paste the copied path into Finder or File Explorer)`, 'Folder Path Copied', 7000);
     }
   };
 
@@ -966,12 +968,12 @@ export function JobsPage() {
     if (formData.dueDate && (!editingJobId || formData.dueDate !== originalDueDate)) {
       const year = parseInt(formData.dueDate.split('-')[0], 10);
       if (isNaN(year) || year < 2000 || year > 2099) {
-        alert('Please enter a valid deadline year between 2000 and 2099.');
+        toast.warning('Please enter a valid deadline year between 2000 and 2099.');
         return;
       }
       const todayStr = new Date().toISOString().split('T')[0];
       if (formData.dueDate < todayStr) {
-        alert('Deadline cannot be a past date. Please select today or a future date.');
+        toast.warning('Deadline cannot be a past date. Please select today or a future date.');
         return;
       }
     }
@@ -982,7 +984,7 @@ export function JobsPage() {
         const effectiveRole = currentUser?.role || currentUserRole || 'Employee';
         const existingJob = editingJobId ? jobs.find(j => j.id === editingJobId) : null;
         if (!canAssignToRole(effectiveRole, targetStaff.role) && (!existingJob || existingJob.teamId !== formData.teamId)) {
-          alert(`Hierarchy restriction: As a ${effectiveRole}, you cannot assign jobs upward to a ${targetStaff.role || 'higher rank'}.`);
+          toast.warning(`Hierarchy restriction: As a ${effectiveRole}, you cannot assign jobs upward to a ${targetStaff.role || 'higher rank'}.`);
           return;
         }
       }
@@ -1192,7 +1194,7 @@ export function JobsPage() {
     
     const client = clients.find(c => c.id === job.clientId);
     if (client && client.trafficLight === 'Red' && !job.paymentOverride) {
-      alert('🔴 PAYMENT REQUIRED — Cannot start work tracker for this Red client without advance or Partner override.');
+      toast.error('Cannot start work tracker for this Red client without advance or Partner override.', 'Payment Required');
       return;
     }
 
@@ -1205,10 +1207,10 @@ export function JobsPage() {
     } catch (err: any) {
       const msg = err?.message || 'Unable to punch in due to access restrictions.';
       if (typeof msg === 'string' && msg.toLowerCase().includes('pin code')) {
-        alert(`${msg}\n\nPlease use the Punch In button in the top header to enter your Location PIN code first.`);
+        toast.warning(`${msg}\n\nPlease enter your Location PIN code to continue.`);
         openPunchInModal?.();
       } else {
-        alert(msg);
+        toast.error(msg);
       }
       return;
     }
@@ -1328,11 +1330,11 @@ export function JobsPage() {
 
     const client = clients.find(c => c.id === job.clientId);
     if (client && client.trafficLight === 'Red' && !job.paymentOverride) {
-      alert('🔴 PAYMENT REQUIRED — Work is blocked for this Red client until an advance is recorded or a Partner override is provided.');
+      toast.error('Work is blocked for this Red client until an advance is recorded or a Partner override is provided.', 'Payment Required');
       return;
     }
     if (client && client.trafficLight === 'Yellow' && job.paidAmount < job.totalAmount) {
-      alert('🟡 BALANCE PENDING — Delivery/Completion is blocked for this Yellow client until full payment is received.');
+      toast.warning('Delivery/Completion is blocked for this Yellow client until full payment is received.', 'Balance Pending');
       return;
     }
 
@@ -1410,14 +1412,14 @@ export function JobsPage() {
     if (!job) return;
 
     if ((job.status === 'Completed' || job.status === 'Done') && currentUserRole !== 'Admin' && currentUserRole !== 'Manager') {
-      alert('🔒 Completed jobs are locked and cannot be modified by employees.');
+      toast.warning('Completed jobs are locked and cannot be modified by employees.');
       return;
     }
 
     if (status !== 'Pending') {
       const client = clients.find(c => c.id === job.clientId);
       if (client && client.trafficLight === 'Red' && !job.paymentOverride) {
-        alert('🔴 PAYMENT REQUIRED — Work is blocked for this Red client until an advance is recorded or a Partner override is provided.');
+        toast.error('Work is blocked for this Red client until an advance is recorded or a Partner override is provided.', 'Payment Required');
         return;
       }
     }
@@ -1433,7 +1435,7 @@ export function JobsPage() {
           await handleApproveJobByAdmin(id);
           return;
         } else {
-          alert('⚠️ Only Admins or Managers can approve and mark a job as Completed.');
+          toast.warning('Only Admins or Managers can approve and mark a job as Completed.');
           return;
         }
       }
@@ -1455,7 +1457,7 @@ export function JobsPage() {
   const handleSaveCompletionModal = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!completionWorkLink.trim() && !completionWorkLocation.trim()) {
-      alert('⚠️ At least ONE field is required: Please provide either a Work Output Link OR a Storage Location/Notes to submit this job for review.');
+      toast.warning('At least one field is required: please provide either a Work Output Link or a Storage Location/Notes to submit this job for review.');
       return;
     }
     if (completionModalJobId) {
@@ -2507,7 +2509,7 @@ export function JobsPage() {
                                 try {
                                   await deleteJob(job.id);
                                 } catch (err: any) {
-                                  alert(err?.message || 'Failed to delete job.');
+                                  toast.error(err?.message || 'Failed to delete job.');
                                 }
                               }
                             }}

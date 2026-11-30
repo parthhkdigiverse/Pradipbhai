@@ -3,6 +3,7 @@ import { Search, Briefcase, IndianRupee, Edit, Trash2, X, Plus, TrendingUp } fro
 import { useSettings } from '../context/SettingsContext';
 import { useData, unifyDesPrintJobs } from '../context/DataContext';
 import { useConfirm } from '../context/ConfirmContext';
+import { useToast } from '../context/ToastContext';
 import { formatDate } from '../utils/dateFormatter';
 import { SearchableSelect } from './SearchableSelect';
 import { QuickAddClientModal } from './QuickAddClientModal';
@@ -10,6 +11,7 @@ import { Pagination } from './Pagination';
 
 export function ProjectsPage() {
   const { confirm } = useConfirm();
+  const toast = useToast();
   const { dateFormat } = useSettings();
   const { clients, jobs, products, addProject, updateProject, deleteProject, currentUserRole, hasPermission } = useData();
   const isEmployee = currentUserRole !== 'Admin' && currentUserRole !== 'Manager';
@@ -154,7 +156,7 @@ export function ProjectsPage() {
     e.preventDefault();
     if (!canCreateEditProjects) return;
     if (!editingClientIndex && !selectedClientId) {
-      alert('Please select a client (or add a new client first) before saving the project.');
+      toast.warning('Please select a client (or add a new client first) before saving the project.');
       return;
     }
     const dataToSave = { ...projectFormData };
@@ -175,7 +177,7 @@ export function ProjectsPage() {
       }
       handleCloseProjectModal();
     } catch (err: any) {
-      alert(err?.message || 'Failed to save project.');
+      toast.error(err?.message || 'Failed to save project.');
     }
   };
 
@@ -193,7 +195,7 @@ export function ProjectsPage() {
       try {
         await deleteProject(proj.id || proj.name, proj.clientId);
       } catch (err: any) {
-        alert(err?.message || 'Failed to delete project.');
+        toast.error(err?.message || 'Failed to delete project.');
       }
     }
   };

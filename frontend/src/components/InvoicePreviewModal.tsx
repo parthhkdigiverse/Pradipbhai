@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import { X, FileText, CheckCircle2, Save, ExternalLink, AlertCircle } from 'lucide-react';
 import { useData } from '../context/DataContext';
+import { useToast } from '../context/ToastContext';
 import { numberToWords } from '../utils/numberToWords';
 
 export function InvoicePreviewModal({ 
@@ -14,6 +15,7 @@ export function InvoicePreviewModal({
   setCurrentPage?: (page: string) => void;
   onInvoiceSaved?: (savedInv: any) => void;
 }) {
+  const toast = useToast();
   const { clients, jobs, invoices, addInvoice } = useData();
   const [currentInvoice, setCurrentInvoice] = useState<any>(invoice);
   const [isSaving, setIsSaving] = useState(false);
@@ -123,7 +125,7 @@ export function InvoicePreviewModal({
       }
     } catch (err: any) {
       console.error("Failed to save invoice:", err);
-      alert(err?.message || "Failed to save invoice. Please try again.");
+      toast.error(err?.message || "Failed to save invoice. Please try again.");
     } finally {
       setIsSaving(false);
     }

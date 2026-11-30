@@ -2,6 +2,7 @@ import { useState, useMemo } from 'react';
 import { Plus, Search, Edit, X, UserCheck, IndianRupee, Mail, Phone, Calendar, Eye, EyeOff, Trash2, Shield, Sparkles, RotateCcw, Clock, AlertCircle } from 'lucide-react';
 import { useData, DEFAULT_PERMISSIONS } from '../context/DataContext';
 import { useConfirm } from '../context/ConfirmContext';
+import { useToast } from '../context/ToastContext';
 import { SearchableSelect } from './SearchableSelect';
 
 const ROLES = ['Admin', 'Manager', 'Employee'];
@@ -32,6 +33,7 @@ const SYSTEM_PERMISSIONS_MODULES = [
 
 export function StaffPage() {
   const { confirm } = useConfirm();
+  const toast = useToast();
   const { staff, addStaff, updateStaff, deleteStaff, currentUserRole, hasPermission, rolePermissions } = useData();
   const isAdmin = currentUserRole === 'Admin';
   const canCreateEditStaff = hasPermission(currentUserRole, 'Create/Edit Staff');
@@ -86,16 +88,16 @@ export function StaffPage() {
       });
       const data = await res.json().catch(() => null);
       if (!res.ok) {
-        alert(data?.detail || 'Unable to view password.');
+        toast.error(data?.detail || 'Unable to view password.');
         return;
       }
       if (data?.password) {
         setRevealedPasswords(prev => ({ ...prev, [id]: data.password }));
       } else {
-        alert('This password was already hashed before Admin Reveal was enabled. Click Edit to set a new viewable password.');
+        toast.warning('This password was already hashed before Admin Reveal was enabled. Click Edit to set a new viewable password.');
       }
     } catch {
-      alert('Failed to fetch password from server.');
+      toast.error('Failed to fetch password from server.');
     } finally {
       setLoadingRevealId(null);
     }
@@ -258,7 +260,7 @@ export function StaffPage() {
           try {
             await updateStaff(emp.id, { status: newStatus });
           } catch (err: any) {
-            alert(err?.message || 'Failed to update staff status.');
+            toast.error(err?.message || 'Failed to update staff status.');
           }
         }}
         onClick={(e) => e.stopPropagation()}
@@ -464,7 +466,7 @@ export function StaffPage() {
                                   try {
                                     await deleteStaff(emp.id);
                                   } catch (err: any) {
-                                    alert(err?.message || 'Failed to delete staff member.');
+                                    toast.error(err?.message || 'Failed to delete staff member.');
                                   }
                                 }
                               }}

@@ -3,6 +3,7 @@ import { Search, Plus, X, FileText, Trash2, Calendar, FileCheck, CheckCircle, Ed
 import { useData, unifyDesPrintJobs } from '../context/DataContext';
 import { useSettings } from '../context/SettingsContext';
 import { useConfirm } from '../context/ConfirmContext';
+import { useToast } from '../context/ToastContext';
 import { formatDate } from '../utils/dateFormatter';
 import { localDateStr } from '../utils/dateUtils';
 import { SearchableSelect } from './SearchableSelect';
@@ -13,6 +14,7 @@ import { Pagination } from './Pagination';
 
 export function InvoicesPage() {
   const { confirm } = useConfirm();
+  const toast = useToast();
   const { invoices, addInvoice, updateInvoice, deleteInvoice, clients, jobs, products, activeFilterIntent, setActiveFilterIntent, currentUserRole, hasPermission } = useData();
   const { dateFormat } = useSettings();
 
@@ -274,7 +276,7 @@ export function InvoicesPage() {
         ? await handleMakeFormalInvoice(invoice, true)
         : await updateInvoice(invoice.id, { isGst: !invoice.isGst });
       if (!saved) {
-        alert('Could not save GST status to the server. Make sure the updated backend is deployed/restarted.');
+        toast.error('Could not save GST status to the server. Make sure the updated backend is deployed/restarted.');
       }
     } finally {
       setGstSavingId(null);
@@ -293,7 +295,7 @@ export function InvoicesPage() {
       })
     );
     if (uninvoicedJobs.length === 0) {
-      alert("All jobs already have formal invoices!");
+      toast.info("All jobs already have formal invoices!");
       return;
     }
     const ok = await confirm({
@@ -428,18 +430,18 @@ export function InvoicesPage() {
     e.preventDefault();
     
     if (!selectedClientId) {
-      alert("Please select a client.");
+      toast.warning("Please select a client.");
       return;
     }
 
     if (selectedJobIds.length === 0 && customItems.length === 0) {
-      alert("Please select at least one job or add a custom item to invoice.");
+      toast.warning("Please select at least one job or add a custom item to invoice.");
       return;
     }
 
     for (const item of customItems) {
       if (!item.description.trim()) {
-        alert("Please provide a description for all custom items.");
+        toast.warning("Please provide a description for all custom items.");
         return;
       }
     }
@@ -489,7 +491,7 @@ export function InvoicesPage() {
         taxRate: '0',
       });
       if (!saved) {
-        alert('Failed to update invoice on server. Please check your permissions and connection.');
+        toast.error('Failed to update invoice on server. Please check your permissions and connection.');
         return;
       }
     } else {
@@ -519,7 +521,7 @@ export function InvoicesPage() {
         custom_items: newInvoice.items
       });
       if (!saved) {
-        alert('Failed to create invoice on server. Please check your permissions and connection.');
+        toast.error('Failed to create invoice on server. Please check your permissions and connection.');
         return;
       }
     }
@@ -531,7 +533,7 @@ export function InvoicesPage() {
   const updateInvoiceStatus = async (id: string, status: string) => {
     const saved = await updateInvoice(id, { status });
     if (!saved) {
-      alert('Failed to update invoice status on server.');
+      toast.error('Failed to update invoice status on server.');
     }
   };
 
@@ -547,7 +549,7 @@ export function InvoicesPage() {
       try {
         await deleteInvoice(id);
       } catch (err: any) {
-        alert(err?.message || 'Failed to delete invoice.');
+        toast.error(err?.message || 'Failed to delete invoice.');
       }
     }
   };

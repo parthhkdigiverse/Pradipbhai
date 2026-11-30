@@ -5,8 +5,10 @@ import { useTheme } from '../context/ThemeProvider';
 import type { DateFormat, TimeFormat } from '../context/SettingsContext';
 
 import { useData } from '../context/DataContext';
+import { useToast } from '../context/ToastContext';
 
 export function SettingsPage() {
+  const toast = useToast();
   const { currentUserRole, hasPermission, fieldDuties, addFieldDuty, deleteFieldDuty, updateFieldDuty } = useData();
   const canChangeSettings = hasPermission(currentUserRole, 'Change System Settings');
 
@@ -502,7 +504,7 @@ export function SettingsPage() {
                         try {
                           await deleteFieldDuty(duty.id);
                         } catch (err: any) {
-                          alert(err?.message || 'Failed to delete field duty.');
+                          toast.error(err?.message || 'Failed to delete field duty.');
                         }
                       }}
                       className="text-red-400 hover:text-red-600 transition-colors shrink-0"
@@ -520,7 +522,7 @@ export function SettingsPage() {
                       try {
                         await updateFieldDuty(duty.id, { name: duty.name, auto_logout: e.target.checked });
                       } catch (err: any) {
-                        alert(err?.message || 'Failed to update field duty.');
+                        toast.error(err?.message || 'Failed to update field duty.');
                       }
                     }}
                     className="w-3.5 h-3.5 text-primary rounded border-gray-300"
@@ -554,7 +556,7 @@ export function SettingsPage() {
                         input.value = '';
                         checkbox.checked = true;
                       } catch (err: any) {
-                        alert(err?.message || 'Failed to add field duty.');
+                        toast.error(err?.message || 'Failed to add field duty.');
                       }
                     }
                   }}

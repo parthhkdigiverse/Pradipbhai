@@ -22,12 +22,14 @@ import {
 import { useSettings } from '../context/SettingsContext';
 import { useData, unifyDesPrintJobs } from '../context/DataContext';
 import { useConfirm } from '../context/ConfirmContext';
+import { useToast } from '../context/ToastContext';
 import { formatDate } from '../utils/dateFormatter';
 import { SearchableSelect } from './SearchableSelect';
 import { Pagination } from './Pagination';
 
 export function ClientsPage() {
   const { confirm } = useConfirm();
+  const toast = useToast();
   const { dateFormat } = useSettings();
   const { 
     clients, 
@@ -222,7 +224,7 @@ export function ClientsPage() {
       }
       handleCloseProjectModal();
     } catch (err: any) {
-      alert(err?.message || 'Failed to save project.');
+      toast.error(err?.message || 'Failed to save project.');
     }
   };
 
@@ -934,7 +936,7 @@ export function ClientsPage() {
                           <option value="Red">🔴 Red - Advance Required</option>
                         </select>
                         {currentUserRole === 'Sales' && (
-                          <button type="button" onClick={() => alert('Status change request sent to Admin!')} className="px-3 py-2 bg-primary/10 text-primary hover:bg-primary/20 rounded-xl text-xs font-bold transition-colors">
+                          <button type="button" onClick={() => toast.success('Status change request sent to Admin!')} className="px-3 py-2 bg-primary/10 text-primary hover:bg-primary/20 rounded-xl text-xs font-bold transition-colors">
                             Request Change
                           </button>
                         )}
