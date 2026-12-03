@@ -1,4 +1,4 @@
-from sqlalchemy import String, Float, Boolean, DateTime, JSON, func
+from sqlalchemy import String, Float, Boolean, DateTime, JSON, Text, func
 from sqlalchemy.orm import Mapped, mapped_column
 from app.database import Base
 
@@ -18,5 +18,6 @@ class Lead(Base):
     expected_income: Mapped[float] = mapped_column(Float, default=0.0)
     created_by_user_name: Mapped[str] = mapped_column(String(255), nullable=True)
     date: Mapped[str] = mapped_column(String(50), nullable=True)
+    description: Mapped[str] = mapped_column(Text, nullable=True)
     follow_ups: Mapped[dict] = mapped_column(JSON, nullable=True)
     created_at: Mapped[DateTime] = mapped_column(DateTime, server_default=func.now())

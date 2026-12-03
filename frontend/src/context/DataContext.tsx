@@ -711,10 +711,25 @@ export function DataProvider({ children }: { children: ReactNode }) {
     return [...baseList, ...additions].sort((a, b) => a.date.localeCompare(b.date));
   };
 
+  const parseFollowUpTimeMs = (rawDate: any): number => {
+    const str = String(rawDate || '').trim().split('T')[0].trim();
+    if (!str) return 0;
+    const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(str);
+    if (iso) return new Date(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3])).getTime();
+    const dmy = /^(\d{2})[-/](\d{2})[-/](\d{4})$/.exec(str);
+    if (dmy) return new Date(Number(dmy[3]), Number(dmy[2]) - 1, Number(dmy[1])).getTime();
+    const ms = new Date(str).getTime();
+    return Number.isNaN(ms) ? 0 : ms;
+  };
+
   const normalizeLead = (l: any) => {
     if (!l) return l;
     const rawFollowUps = l.followUps !== undefined ? l.followUps : l.follow_ups;
-    const followUps = Array.isArray(rawFollowUps) ? rawFollowUps : [];
+    const followUps = Array.isArray(rawFollowUps)
+      ? [...rawFollowUps]
+          .filter(item => item && typeof item === 'object')
+          .sort((a, b) => parseFollowUpTimeMs(b?.date) - parseFollowUpTimeMs(a?.date))
+      : [];
     const isHotVal = Boolean(l.isHot !== undefined ? l.isHot : l.is_hot);
     const expIncomeVal = Number(
       l.expectedIncome !== undefined ? l.expectedIncome : (l.expected_income ?? 0)
@@ -739,6 +754,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       createdByUserName: createdByVal,
       created_by_user_name: createdByVal,
       date: l.date || '',
+      description: l.description || '',
       followUps,
       follow_ups: followUps,
     };

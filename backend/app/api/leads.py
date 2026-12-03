@@ -3,7 +3,7 @@ import uuid
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, or_
+from sqlalchemy import select, func, or_, cast, Text
 from app.database import get_db
 from app.db_utils import commit_with_handling, run_with_db_retry
 from app.models.lead import Lead
@@ -50,6 +50,8 @@ async def get_leads_paginated(
                 func.lower(func.coalesce(Lead.phone, "")).like(pattern),
                 func.lower(func.coalesce(Lead.source, "")).like(pattern),
                 func.lower(func.coalesce(Lead.category, "")).like(pattern),
+                func.lower(func.coalesce(Lead.description, "")).like(pattern),
+                func.lower(func.coalesce(cast(Lead.follow_ups, Text), "")).like(pattern),
             )
         )
     if status_filter and status_filter.strip().lower() != "all":
@@ -105,6 +107,7 @@ async def create_lead(
             expected_income=lead_in.expected_income or 0.0,
             created_by_user_name=lead_in.created_by_user_name or "Admin",
             date=lead_in.date,
+            description=lead_in.description,
             follow_ups=lead_in.follow_ups or [],
         )
         session.add(lead)

@@ -327,6 +327,14 @@ async def init_db():
                 except Exception as e:
                     print(f"⚠️ Column modification notice for work_logs.{col_name}: {e}")
 
+        if "leads" in inspector.get_table_names():
+            columns = [c["name"] for c in inspector.get_columns("leads")]
+            if "description" not in columns:
+                try:
+                    sync_conn.execute(text("ALTER TABLE leads ADD COLUMN `description` TEXT NULL"))
+                except Exception as e:
+                    print(f"⚠️ Column addition notice for leads.description: {e}")
+
     async with engine.begin() as conn:
         await conn.run_sync(check_and_create)
 

@@ -2,7 +2,7 @@ import { useState, useMemo, useEffect, Fragment } from 'react';
 import { 
   Users, Target, Search, MoreHorizontal, Phone, Mail,
   Calendar, Plus, Flame, IndianRupee, TrendingUp, Edit, X, Trash2, Check,
-  ChevronDown, ChevronUp, Clock, History, FilterX, Settings2, Tag
+  ChevronDown, ChevronUp, Clock, History, FilterX, Settings2, Tag, Eye, FileText
 } from 'lucide-react';
 import { useSettings } from '../context/SettingsContext';
 import { useData } from '../context/DataContext';
@@ -11,6 +11,7 @@ import { useToast } from '../context/ToastContext';
 import { formatDate } from '../utils/dateFormatter';
 import { SearchableSelect, sortSelectOptions } from './SearchableSelect';
 import { Pagination } from './Pagination';
+import { LeadDetailsModal } from './LeadDetailsModal';
 
 const DEFAULT_CATEGORIES = ['Hot Lead', 'Warm Lead', 'Cold Lead'];
 
@@ -82,6 +83,7 @@ export function LeadsPage() {
   // Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingLeadId, setEditingLeadId] = useState<string | null>(null);
+  const [viewOnlyLead, setViewOnlyLead] = useState<any | null>(null);
 
   // Inline Row Edit State
   const [editingRowId, setEditingRowId] = useState<string | null>(null);
@@ -89,17 +91,136 @@ export function LeadsPage() {
 
   // Expandable Row State
   const [expandedRowId, setExpandedRowId] = useState<string | null>(null);
+  const [quickFollowUpDate, setQuickFollowUpDate] = useState('');
+  const [quickFollowUpNote, setQuickFollowUpNote] = useState('');
+  const [editingFollowUp, setEditingFollowUp] = useState<{ leadId: string; index: number; date: string; note: string } | null>(null);
 
   // Expandable Category State
   const [expandedCategories, setExpandedCategories] = useState<Record<string, boolean>>({});
 
-  const todayStr = useMemo(() => {
+  const getTodayIso = () => {
     const d = new Date();
     const y = d.getFullYear();
     const m = String(d.getMonth() + 1).padStart(2, '0');
     const day = String(d.getDate()).padStart(2, '0');
     return `${y}-${m}-${day}`;
-  }, []);
+  };
+
+  const toInputDateIso = (rawDate: any): string => {
+    const str = String(rawDate || '').trim().split('T')[0].trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
+    const dmy = /^(\d{2})[-/](\d{2})[-/](\d{4})$/.exec(str);
+    if (dmy) return `${dmy[3]}-${dmy[2]}-${dmy[1]}`;
+    return getTodayIso();
+  };
+
+  const parseFollowUpTimeMs = (rawDate: any): number => {
+    const str = String(rawDate || '').trim().split('T')[0].trim();
+    if (!str) return 0;
+    const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(str);
+    if (iso) return new Date(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3])).getTime();
+    const dmy = /^(\d{2})[-/](\d{2})[-/](\d{4})$/.exec(str);
+    if (dmy) return new Date(Number(dmy[3]), Number(dmy[2]) - 1, Number(dmy[1])).getTime();
+    const ms = new Date(str).getTime();
+    return Number.isNaN(ms) ? 0 : ms;
+  };
+
+  const sortFollowUpsNewestFirst = (items: any[]) => {
+    return [...items].sort((a, b) => parseFollowUpTimeMs(b?.date) - parseFollowUpTimeMs(a?.date));
+  };
+
+  const toggleExpandRow = (leadId: string) => {
+    if (expandedRowId === leadId) {
+      setExpandedRowId(null);
+      setEditingFollowUp(null);
+      return;
+    }
+    setExpandedRowId(leadId);
+    setQuickFollowUpDate(getTodayIso());
+    setQuickFollowUpNote('');
+    setEditingFollowUp(null);
+  };
+
+  const handleQuickAddFollowUp = async (lead: any) => {
+    const todayIso = getTodayIso();
+    const targetDate = quickFollowUpDate || todayIso;
+    const trimmedNote = quickFollowUpNote.trim();
+    if (targetDate > todayIso) {
+      toast.warning('Upcoming dates are not allowed for follow-ups. Please select today or a past date.');
+      return;
+    }
+    if (!trimmedNote) {
+      toast.warning('Please enter a follow-up note.');
+      return;
+    }
+    const nextFollowUps = sortFollowUpsNewestFirst([
+      { date: targetDate, note: trimmedNote },
+      ...(Array.isArray(lead.followUps) ? lead.followUps : [])
+    ]);
+    try {
+      await updateLead(lead.id, { followUps: nextFollowUps });
+      setQuickFollowUpDate(todayIso);
+      setQuickFollowUpNote('');
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to add follow-up.');
+    }
+  };
+
+  const handleStartEditFollowUp = (leadId: string, index: number, fu: any) => {
+    setEditingFollowUp({
+      leadId,
+      index,
+      date: toInputDateIso(fu?.date),
+      note: String(fu?.note || '')
+    });
+  };
+
+  const handleSaveEditFollowUp = async (lead: any) => {
+    if (!editingFollowUp || editingFollowUp.leadId !== lead.id) return;
+    const todayIso = getTodayIso();
+    const targetDate = editingFollowUp.date || todayIso;
+    const trimmedNote = editingFollowUp.note.trim();
+    if (targetDate > todayIso) {
+      toast.warning('Upcoming dates are not allowed for follow-ups. Please select today or a past date.');
+      return;
+    }
+    if (!trimmedNote) {
+      toast.warning('Please enter a follow-up note.');
+      return;
+    }
+    const currentFollowUps = Array.isArray(lead.followUps) ? lead.followUps : [];
+    const updatedFollowUps = sortFollowUpsNewestFirst(
+      currentFollowUps.map((fu: any, idx: number) =>
+        idx === editingFollowUp.index ? { ...fu, date: targetDate, note: trimmedNote } : fu
+      )
+    );
+    try {
+      await updateLead(lead.id, { followUps: updatedFollowUps });
+      setEditingFollowUp(null);
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to update follow-up.');
+    }
+  };
+
+  const handleDeleteFollowUp = async (lead: any, indexToRemove: number) => {
+    const ok = await confirm({
+      title: 'Delete Follow-up',
+      message: 'Remove this follow-up entry from history?',
+      variant: 'danger',
+      confirmText: 'Delete'
+    });
+    if (!ok) return;
+    const currentFollowUps = Array.isArray(lead.followUps) ? lead.followUps : [];
+    const nextFollowUps = currentFollowUps.filter((_: any, idx: number) => idx !== indexToRemove);
+    try {
+      await updateLead(lead.id, { followUps: nextFollowUps });
+      if (editingFollowUp?.leadId === lead.id) {
+        setEditingFollowUp(null);
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to delete follow-up.');
+    }
+  };
 
   const handleStartInlineEdit = (lead: any) => {
     setEditingRowId(lead.id);
@@ -110,6 +231,7 @@ export function LeadsPage() {
       email: lead.email || '',
       phone: lead.phone || '',
       source: lead.source || '',
+      description: lead.description || '',
       status: lead.status === 'New' ? 'Lead' : (lead.status || 'Lead'),
     });
     setOpenMenuId(null);
@@ -117,22 +239,24 @@ export function LeadsPage() {
 
   const handleSaveInlineEdit = async () => {
     if (editingRowId && editRowData) {
-      if (editRowData.followUpDate && editRowData.followUpDate > todayStr) {
+      const todayIso = getTodayIso();
+      if (editRowData.followUpDate && editRowData.followUpDate > todayIso) {
         toast.warning('Upcoming dates are not allowed for follow-ups. Please select today or a past date.');
         return;
       }
       // Find the original lead to see if status changed
       const originalLead = leads.find(l => l.id === editingRowId);
-      
+      const trimmedNote = String(editRowData.followUpNote || '').trim();
+
       const updatedLead: any = { ...editRowData };
-      if (editRowData.followUpDate || editRowData.followUpNote) {
-        updatedLead.followUps = [
-          { date: editRowData.followUpDate || todayStr, note: editRowData.followUpNote || '' },
+      if (editRowData.followUpDate || trimmedNote) {
+        updatedLead.followUps = sortFollowUpsNewestFirst([
+          { date: editRowData.followUpDate || todayIso, note: trimmedNote },
           ...(originalLead?.followUps || [])
-        ];
-        delete updatedLead.followUpDate;
-        delete updatedLead.followUpNote;
+        ]);
       }
+      delete updatedLead.followUpDate;
+      delete updatedLead.followUpNote;
 
       try {
         await updateLead(editingRowId, updatedLead);
@@ -164,6 +288,7 @@ export function LeadsPage() {
     category: 'Warm Lead',
     status: 'Lead',
     expectedIncome: '',
+    description: '',
     isHot: false,
     followUpDate: '',
     followUpNote: ''
@@ -182,6 +307,7 @@ export function LeadsPage() {
       category: 'Warm Lead',
       status: 'Lead',
       expectedIncome: '',
+      description: '',
       isHot: false,
       followUpDate: '',
       followUpNote: ''
@@ -214,6 +340,7 @@ export function LeadsPage() {
           category: lead.category || 'Warm Lead',
           status: lead.status === 'New' ? 'Lead' : (lead.status || 'Lead'),
           expectedIncome: lead.expectedIncome !== undefined && lead.expectedIncome !== null ? String(lead.expectedIncome) : '',
+          description: lead.description || '',
           isHot: Boolean(lead.isHot),
           followUpDate: '',
           followUpNote: ''
@@ -244,7 +371,9 @@ export function LeadsPage() {
 
   const handleSaveLead = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (formData.followUpDate && formData.followUpDate > todayStr) {
+    const todayIso = getTodayIso();
+    const trimmedNote = formData.followUpNote.trim();
+    if (formData.followUpDate && formData.followUpDate > todayIso) {
       toast.warning('Upcoming dates are not allowed for follow-ups. Please select today or a past date.');
       return;
     }
@@ -252,11 +381,11 @@ export function LeadsPage() {
       if (editingLeadId) {
         const originalLead = leads.find(l => l.id === editingLeadId);
         const updatedData: any = { ...formData };
-        if (formData.followUpDate || formData.followUpNote) {
-          updatedData.followUps = [
-            { date: formData.followUpDate || todayStr, note: formData.followUpNote || '' },
+        if (formData.followUpDate || trimmedNote) {
+          updatedData.followUps = sortFollowUpsNewestFirst([
+            { date: formData.followUpDate || todayIso, note: trimmedNote },
             ...(originalLead?.followUps || [])
-          ];
+          ]);
         }
         delete updatedData.followUpDate;
         delete updatedData.followUpNote;
@@ -272,8 +401,8 @@ export function LeadsPage() {
           id: `lead-${Date.now()}`,
           priority: formData.isHot ? 'High' : 'Medium',
           createdByUserName: currentUser?.name || 'Admin',
-          date: todayStr,
-          followUps: formData.followUpDate || formData.followUpNote ? [{ date: formData.followUpDate || todayStr, note: formData.followUpNote || '' }] : []
+          date: todayIso,
+          followUps: formData.followUpDate || trimmedNote ? [{ date: formData.followUpDate || todayIso, note: trimmedNote }] : []
         };
         delete newLead.followUpDate;
         delete newLead.followUpNote;
@@ -324,6 +453,8 @@ export function LeadsPage() {
         (lead.phone || '').toLowerCase().includes(searchLower) ||
         (lead.source && lead.source.toLowerCase().includes(searchLower)) ||
         (lead.category && lead.category.toLowerCase().includes(searchLower)) ||
+        (lead.description && lead.description.toLowerCase().includes(searchLower)) ||
+        (Array.isArray(lead.followUps) && lead.followUps.some((fu: any) => String(fu?.note || '').toLowerCase().includes(searchLower))) ||
         (lead.status && lead.status.toLowerCase().includes(searchLower)) ||
         (lead.priority && lead.priority.toLowerCase().includes(searchLower)) ||
         (lead.expectedIncome !== undefined && lead.expectedIncome !== null && lead.expectedIncome.toString().includes(searchLower));
@@ -691,7 +822,14 @@ export function LeadsPage() {
                               {editingRowId === lead.id ? (
                                 <>
                                   <td className="px-5 py-3">
-                                    <input type="text" value={editRowData.company} onChange={e => setEditRowData({...editRowData, company: e.target.value})} className="w-full mb-2 px-2 py-1 bg-white/70 border border-primary rounded text-sm text-gray-800" placeholder="Company" />
+                                    <input type="text" value={editRowData.company} onChange={e => setEditRowData({...editRowData, company: e.target.value})} className="w-full mb-1.5 px-2 py-1 bg-white/70 border border-primary rounded text-sm text-gray-800" placeholder="Company" />
+                                    <textarea
+                                      rows={2}
+                                      value={editRowData.description || ''}
+                                      onChange={e => setEditRowData({...editRowData, description: e.target.value})}
+                                      className="w-full mb-1.5 px-2 py-1 bg-white/70 border border-primary/50 rounded text-xs text-gray-700 resize-y"
+                                      placeholder="Lead description..."
+                                    />
                                     <button type="button" onClick={() => setEditRowData({...editRowData, isHot: !editRowData.isHot})} className={`flex items-center gap-1.5 text-xs px-2 py-1 rounded transition-colors border ${editRowData.isHot ? 'bg-orange-50 text-orange-700 border-orange-200' : 'bg-gray-50 text-gray-500 border-gray-200 hover:bg-gray-100'}`} title="Toggle Hot Lead">
                                       <Flame className={`w-3.5 h-3.5 ${editRowData.isHot ? 'text-orange-500 fill-orange-500' : 'text-gray-400'}`} />
                                       {editRowData.isHot ? 'Hot Lead' : 'Mark Hot'}
@@ -718,10 +856,11 @@ export function LeadsPage() {
                                   <td className="px-5 py-3">
                                     <input 
                                       type="date" 
-                                      max={todayStr}
+                                      max={getTodayIso()}
                                       value={editRowData.followUpDate || ''} 
                                       onChange={e => {
-                                        if (e.target.value && e.target.value > todayStr) {
+                                        const todayIso = getTodayIso();
+                                        if (e.target.value && e.target.value > todayIso) {
                                           toast.warning('Upcoming dates are not allowed for follow-ups. Please select today or a past date.');
                                           return;
                                         }
@@ -748,8 +887,9 @@ export function LeadsPage() {
                                     <div className="flex flex-col">
                                       <div className="flex items-center gap-1.5">
                                         <button 
-                                          onClick={() => setExpandedRowId(expandedRowId === lead.id ? null : lead.id)}
+                                          onClick={() => toggleExpandRow(lead.id)}
                                           className="p-1 text-gray-400 hover:text-primary hover:bg-primary/10 rounded transition-colors"
+                                          title="Expand Description & Follow-up History"
                                         >
                                           {expandedRowId === lead.id ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
                                         </button>
@@ -768,6 +908,11 @@ export function LeadsPage() {
                                           <Calendar className="w-3 h-3" />
                                           Created: {formatDate(lead.date, dateFormat)}
                                         </div>
+                                        {lead.description && (
+                                          <p className="text-[11px] text-gray-600 line-clamp-1 max-w-[220px]" title={lead.description}>
+                                            {lead.description}
+                                          </p>
+                                        )}
                                       </div>
                                     </div>
                                   </td>
@@ -813,6 +958,17 @@ export function LeadsPage() {
                                     </div>
                                   </td>
                                   <td className="px-5 py-3 text-right relative">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setOpenMenuId(null);
+                                        setViewOnlyLead(lead);
+                                      }}
+                                      className="p-1.5 text-gray-400 hover:text-gray-800 hover:bg-gray-100 rounded-lg transition-colors mr-1 cursor-pointer"
+                                      title="View Lead Details (Read-only)"
+                                    >
+                                      <Eye className="w-4 h-4" />
+                                    </button>
                                     {canCreateEditLeads && (
                                       <button 
                                         onClick={() => handleStartInlineEdit(lead)}
@@ -858,30 +1014,168 @@ export function LeadsPage() {
                             {expandedRowId === lead.id && (
                               <tr className="bg-white/40">
                                 <td colSpan={6} className="px-8 py-6 border-b border-white/20">
-                                  <div className="flex flex-col">
-                                    <h4 className="text-sm font-bold text-gray-800 mb-4 flex items-center gap-2">
-                                      <History className="w-4 h-4 text-primary" /> Follow-up History
-                                    </h4>
-                                    {lead.followUps && lead.followUps.length > 0 ? (
-                                      <div className="space-y-4">
-                                        {lead.followUps.map((fu: any, idx: number) => (
-                                          <div key={idx} className="flex gap-4 relative">
-                                            {idx !== lead.followUps.length - 1 && (
-                                              <div className="absolute left-1.5 top-5 bottom-[-20px] w-0.5 bg-primary/20"></div>
-                                            )}
-                                            <div className="w-3 h-3 rounded-full bg-primary mt-1 relative z-10 shrink-0"></div>
-                                            <div className="bg-white/60 border border-white/60 rounded-xl p-3 flex-1 shadow-sm">
-                                              <div className="flex items-center gap-2 text-xs font-semibold text-primary mb-1">
-                                                <Clock className="w-3.5 h-3.5" /> {formatDate(fu.date, dateFormat)}
+                                  <div className="flex flex-col space-y-5">
+                                    <div>
+                                      <h4 className="text-sm font-bold text-gray-800 mb-2 flex items-center gap-2">
+                                        <FileText className="w-4 h-4 text-primary" /> Lead Description
+                                      </h4>
+                                      {lead.description && String(lead.description).trim() ? (
+                                        <div className="bg-white/60 border border-white/60 rounded-xl p-3.5 text-sm text-gray-700 whitespace-pre-wrap leading-relaxed shadow-sm">
+                                          {lead.description}
+                                        </div>
+                                      ) : (
+                                        <p className="text-sm text-gray-500 italic">No description added for this lead.</p>
+                                      )}
+                                    </div>
+                                    <div>
+                                      <h4 className="text-sm font-bold text-gray-800 mb-3 flex items-center gap-2">
+                                        <History className="w-4 h-4 text-primary" /> Follow-up History
+                                        <span className="bg-primary/10 text-primary text-[11px] font-bold px-2 py-0.5 rounded-full">
+                                          {Array.isArray(lead.followUps) ? lead.followUps.length : 0}
+                                        </span>
+                                      </h4>
+                                      {canCreateEditLeads && (
+                                        <div className="mb-4 flex flex-col sm:flex-row gap-2 bg-white/70 border border-white/80 rounded-xl p-2.5 shadow-2xs">
+                                          <input
+                                            type="date"
+                                            max={getTodayIso()}
+                                            value={quickFollowUpDate}
+                                            onChange={e => {
+                                              const todayIso = getTodayIso();
+                                              if (e.target.value && e.target.value > todayIso) {
+                                                toast.warning('Upcoming dates are not allowed for follow-ups. Please select today or a past date.');
+                                                return;
+                                              }
+                                              setQuickFollowUpDate(e.target.value);
+                                            }}
+                                            className="px-2.5 py-1.5 bg-white border border-gray-200 rounded-lg text-xs text-gray-800 focus:outline-none focus:ring-2 focus:ring-primary/40"
+                                          />
+                                          <input
+                                            type="text"
+                                            value={quickFollowUpNote}
+                                            onChange={e => setQuickFollowUpNote(e.target.value)}
+                                            onKeyDown={e => {
+                                              if (e.key === 'Enter') {
+                                                e.preventDefault();
+                                                handleQuickAddFollowUp(lead);
+                                              }
+                                            }}
+                                            placeholder="Log a new follow-up note..."
+                                            className="flex-1 px-3 py-1.5 bg-white border border-gray-200 rounded-lg text-xs text-gray-800 focus:outline-none focus:ring-2 focus:ring-primary/40"
+                                          />
+                                          <button
+                                            type="button"
+                                            onClick={() => handleQuickAddFollowUp(lead)}
+                                            className="px-3 py-1.5 bg-primary hover:bg-primary/90 text-white rounded-lg text-xs font-bold transition-colors flex items-center justify-center gap-1 shrink-0 cursor-pointer"
+                                          >
+                                            <Plus className="w-3.5 h-3.5" /> Add
+                                          </button>
+                                        </div>
+                                      )}
+                                      {lead.followUps && lead.followUps.length > 0 ? (
+                                        <div className="space-y-4">
+                                          {lead.followUps.map((fu: any, idx: number) => {
+                                            const activeEdit = editingFollowUp && editingFollowUp.leadId === lead.id && editingFollowUp.index === idx ? editingFollowUp : null;
+                                            return (
+                                              <div key={idx} className="flex gap-4 relative">
+                                                {idx !== lead.followUps.length - 1 && (
+                                                  <div className="absolute left-1.5 top-5 bottom-[-20px] w-0.5 bg-primary/20"></div>
+                                                )}
+                                                <div className="w-3 h-3 rounded-full bg-primary mt-1 relative z-10 shrink-0"></div>
+                                                <div className="bg-white/60 border border-white/60 rounded-xl p-3 flex-1 shadow-sm">
+                                                  {activeEdit ? (
+                                                    <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center">
+                                                      <input
+                                                        type="date"
+                                                        max={getTodayIso()}
+                                                        value={activeEdit.date}
+                                                        onChange={e => {
+                                                          const todayIso = getTodayIso();
+                                                          if (e.target.value && e.target.value > todayIso) {
+                                                            toast.warning('Upcoming dates are not allowed for follow-ups. Please select today or a past date.');
+                                                            return;
+                                                          }
+                                                          setEditingFollowUp(prev => (prev ? { ...prev, date: e.target.value } : prev));
+                                                        }}
+                                                        className="px-2.5 py-1.5 bg-white border border-primary/40 rounded-lg text-xs text-gray-800 focus:outline-none focus:ring-2 focus:ring-primary/40"
+                                                      />
+                                                      <input
+                                                        type="text"
+                                                        value={activeEdit.note}
+                                                        onChange={e => setEditingFollowUp(prev => (prev ? { ...prev, note: e.target.value } : prev))}
+                                                        onKeyDown={e => {
+                                                          if (e.key === 'Enter') {
+                                                            e.preventDefault();
+                                                            handleSaveEditFollowUp(lead);
+                                                          } else if (e.key === 'Escape') {
+                                                            setEditingFollowUp(null);
+                                                          }
+                                                        }}
+                                                        placeholder="Follow-up note..."
+                                                        className="flex-1 px-3 py-1.5 bg-white border border-primary/40 rounded-lg text-xs text-gray-800 focus:outline-none focus:ring-2 focus:ring-primary/40"
+                                                      />
+                                                      <div className="flex items-center gap-1 justify-end shrink-0">
+                                                        <button
+                                                          type="button"
+                                                          onClick={() => handleSaveEditFollowUp(lead)}
+                                                          className="p-1.5 text-green-600 bg-green-50 hover:bg-green-100 rounded-lg transition-colors cursor-pointer"
+                                                          title="Save follow-up"
+                                                        >
+                                                          <Check className="w-4 h-4" />
+                                                        </button>
+                                                        <button
+                                                          type="button"
+                                                          onClick={() => setEditingFollowUp(null)}
+                                                          className="p-1.5 text-gray-500 bg-gray-100 hover:bg-gray-200 rounded-lg transition-colors cursor-pointer"
+                                                          title="Cancel edit"
+                                                        >
+                                                          <X className="w-4 h-4" />
+                                                        </button>
+                                                      </div>
+                                                    </div>
+                                                  ) : (
+                                                    <>
+                                                      <div className="flex items-center justify-between gap-2 mb-1">
+                                                        <div className="flex items-center gap-2 text-xs font-semibold text-primary">
+                                                          <Clock className="w-3.5 h-3.5" /> {fu?.date ? formatDate(fu.date, dateFormat) : '—'}
+                                                        </div>
+                                                        {canCreateEditLeads && (
+                                                          <div className="flex items-center gap-1">
+                                                            <button
+                                                              type="button"
+                                                              onClick={() => handleStartEditFollowUp(lead.id, idx, fu)}
+                                                              className="p-1 text-gray-400 hover:text-primary hover:bg-primary/10 rounded-md transition-colors cursor-pointer"
+                                                              title="Edit follow-up"
+                                                            >
+                                                              <Edit className="w-3.5 h-3.5" />
+                                                            </button>
+                                                            <button
+                                                              type="button"
+                                                              onClick={() => handleDeleteFollowUp(lead, idx)}
+                                                              className="p-1 text-gray-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors cursor-pointer"
+                                                              title="Delete follow-up"
+                                                            >
+                                                              <Trash2 className="w-3.5 h-3.5" />
+                                                            </button>
+                                                          </div>
+                                                        )}
+                                                      </div>
+                                                      {fu?.note && String(fu.note).trim() ? (
+                                                        <p className="text-sm text-gray-700 whitespace-pre-wrap">{fu.note}</p>
+                                                      ) : (
+                                                        <p className="text-sm text-gray-400 italic">No note recorded</p>
+                                                      )}
+                                                    </>
+                                                  )}
+                                                </div>
                                               </div>
-                                              <p className="text-sm text-gray-700">{fu.note}</p>
-                                            </div>
-                                          </div>
-                                        ))}
-                                      </div>
-                                    ) : (
-                                      <p className="text-sm text-gray-500 italic">No follow-up history available for this lead.</p>
-                                    )}
+                                            );
+                                          })}
+                                        </div>
+                                      ) : (
+                                        <p className="text-sm text-gray-500 italic">No follow-up history available for this lead.</p>
+                                      )}
+                                    </div>
                                   </div>
                                 </td>
                               </tr>
@@ -924,7 +1218,7 @@ export function LeadsPage() {
             </div>
             
             <form onSubmit={handleSaveLead} className="p-4 sm:p-5 space-y-4 overflow-y-auto flex-1">
-              <div className="grid grid-cols-1 sm:grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1">
                   <label className="text-xs font-semibold text-gray-600 uppercase tracking-wider">
                     Company Name <span className="text-red-500 ml-0.5">*</span>
@@ -972,10 +1266,11 @@ export function LeadsPage() {
                   <label className="text-xs font-semibold text-gray-600 uppercase tracking-wider">Follow-up Date</label>
                   <input 
                     type="date" 
-                    max={todayStr}
+                    max={getTodayIso()}
                     value={formData.followUpDate} 
                     onChange={e => {
-                      if (e.target.value && e.target.value > todayStr) {
+                      const todayIso = getTodayIso();
+                      if (e.target.value && e.target.value > todayIso) {
                         toast.warning('Upcoming dates are not allowed for follow-ups. Please select today or a past date.');
                         return;
                       }
@@ -992,7 +1287,17 @@ export function LeadsPage() {
                     options={leadCategories.map(c => ({ value: c, label: c }))}
                   />
                 </div>
-                <div className="space-y-1 col-span-2">
+                <div className="space-y-1 sm:col-span-2">
+                  <label className="text-xs font-semibold text-gray-600 uppercase tracking-wider">Description</label>
+                  <textarea
+                    rows={3}
+                    value={formData.description}
+                    onChange={e => setFormData({...formData, description: e.target.value})}
+                    className="w-full px-3 py-2 bg-white/50 border border-white/60 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary/50 transition-all text-gray-800 resize-y"
+                    placeholder="Enter lead requirements, project scope, or notes..."
+                  />
+                </div>
+                <div className="space-y-1 sm:col-span-2">
                   <label className="text-xs font-semibold text-gray-600 uppercase tracking-wider">Follow-up Note</label>
                   <input type="text" value={formData.followUpNote} onChange={e => setFormData({...formData, followUpNote: e.target.value})} className="w-full px-3 py-2 bg-white/50 border border-white/60 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary/50 transition-all text-gray-800" placeholder="e.g. Discuss pricing structure..." />
                 </div>
@@ -1020,6 +1325,14 @@ export function LeadsPage() {
             </form>
           </div>
         </div>
+      )}
+
+      {/* View-Only Lead Card Modal */}
+      {viewOnlyLead && (
+        <LeadDetailsModal
+          lead={viewOnlyLead}
+          onClose={() => setViewOnlyLead(null)}
+        />
       )}
     </div>
   );
