@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { useData, isDesigningJob, isPrintingJob, unifyDesPrintJobs } from '../context/DataContext';
+import { compareJobsByCreatedAsc } from '../utils/dateUtils';
 import { 
   Briefcase, 
   Clock, 
@@ -225,12 +226,7 @@ export function AdminDashboard({ setCurrentPage }: { setCurrentPage: (page: stri
   }, [invoices]);
 
   const recentJobs = useMemo(() => {
-    const getTime = (raw?: string) => {
-      if (!raw) return 0;
-      const t = new Date(raw).getTime();
-      return isNaN(t) ? 0 : t;
-    };
-    return [...jobs].sort((a, b) => getTime(b.createdAt) - getTime(a.createdAt)).slice(0, 5);
+    return [...jobs].sort((a, b) => compareJobsByCreatedAsc(b, a)).slice(0, 5);
   }, [jobs]);
 
   const pendingInvoices = useMemo(() => {

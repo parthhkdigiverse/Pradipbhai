@@ -37,7 +37,7 @@ async def get_jobs(db: AsyncSession = Depends(get_db)):
     if cached is not None:
         return cached
 
-    result = await db.execute(select(Job).order_by(Job.createdAt.desc()))
+    result = await db.execute(select(Job).order_by(Job.createdAt.desc(), Job.id.desc()))
     jobs = result.scalars().all()
     jobs_dict = [JobOut.model_validate(j).model_dump() for j in jobs]
     await set_cache(CACHE_KEY, jobs_dict, expire_seconds=120)

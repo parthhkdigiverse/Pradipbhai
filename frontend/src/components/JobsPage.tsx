@@ -5,7 +5,7 @@ import { useSettings } from '../context/SettingsContext';
 import { useConfirm } from '../context/ConfirmContext';
 import { useToast } from '../context/ToastContext';
 import { formatDate, parseJobStartTimeMs, formatPrintDays, formatTimelineDiff } from '../utils/dateFormatter';
-import { localDateStr } from '../utils/dateUtils';
+import { localDateStr, compareJobsByCreatedAsc } from '../utils/dateUtils';
 import { calculateLatePunchIn } from '../utils/attendanceUtils';
 import { SearchableSelect } from './SearchableSelect';
 import { QuickAddClientModal } from './QuickAddClientModal';
@@ -793,10 +793,10 @@ export function JobsPage() {
       let valB: any = '';
 
       switch (sortKey) {
-        case 'createdAt':
-          valA = a.createdAt || '';
-          valB = b.createdAt || '';
-          break;
+        case 'createdAt': {
+          const cmp = compareJobsByCreatedAsc(a, b);
+          return sortDirection === 'asc' ? cmp : -cmp;
+        }
         case 'title':
           valA = (a.title || '').toLowerCase();
           valB = (b.title || '').toLowerCase();

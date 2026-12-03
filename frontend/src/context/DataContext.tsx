@@ -1,7 +1,7 @@
 import { createContext, useContext, useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import type { ReactNode } from 'react';
 import { useSettings } from './SettingsContext';
-import { localDateStr } from '../utils/dateUtils';
+import { localDateStr, compareJobsByCreatedAsc } from '../utils/dateUtils';
 import { parseJobStartTimeMs } from '../utils/dateFormatter';
 
 const API_BASE_URL = '/api';
@@ -1170,11 +1170,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       }
       if (jobsRes.status === 'fulfilled' && Array.isArray(jobsRes.value)) {
         const normalized = jobsRes.value.map(normalizeJob);
-        normalized.sort((a: any, b: any) => {
-          const aTime = a.createdAt ? new Date(a.createdAt).getTime() : 0;
-          const bTime = b.createdAt ? new Date(b.createdAt).getTime() : 0;
-          return bTime - aTime;
-        });
+        normalized.sort((a: any, b: any) => compareJobsByCreatedAsc(b, a));
         setJobs(normalized);
         saveCache('cache_jobs', normalized);
       }
