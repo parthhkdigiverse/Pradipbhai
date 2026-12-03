@@ -364,6 +364,7 @@ interface DataContextType {
   unreadChatCount: number;
   setUnreadChatCount: React.Dispatch<React.SetStateAction<number>>;
   fetchUnreadSummaries: () => Promise<void>;
+  onlineUsers: string[];
 
   currentUserRole: string;
   setCurrentUserRole: React.Dispatch<React.SetStateAction<string>>;
@@ -874,6 +875,26 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const activeJobTracker = activeJobTrackerState;
   const [workLogs, setWorkLogs] = useState<any[]>(() => loadCachedData('cache_worklogs', []));
   const [unreadChatCount, setUnreadChatCount] = useState<number>(0);
+  const [onlineUsers, setOnlineUsers] = useState<string[]>([]);
+
+  const fetchOnlineUsers = useCallback(async () => {
+    const token = localStorage.getItem('authToken');
+    if (!token) {
+      setOnlineUsers([]);
+      return;
+    }
+    try {
+      const res = await fetch(`${API_BASE_URL}/chat/online-users`, {
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data?.onlineUsers)) {
+          setOnlineUsers(data.onlineUsers);
+        }
+      }
+    } catch {}
+  }, []);
 
   const fetchUnreadSummaries = useCallback(async () => {
     const token = localStorage.getItem('authToken');
@@ -1329,6 +1350,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
     // 1. Initial data & chat summaries fetch on mount
     refreshApiData();
     fetchUnreadSummaries();
+    fetchOnlineUsers();
 
     // 2. Event-driven WebSocket push (0 polling calls, 0 DB queries while idle!)
     let isCleanedUp = false;
@@ -1351,6 +1373,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
         ws.onopen = () => {
           wasOpened = true;
           wsFailCount = 0;
+          fetchOnlineUsers();
         };
 
         ws.onmessage = (event) => {
@@ -1359,6 +1382,10 @@ export function DataProvider({ children }: { children: ReactNode }) {
             
             // Dispatch event for any active page (e.g. ChatPage)
             window.dispatchEvent(new CustomEvent('app_ws_event', { detail: data }));
+
+            if ((data.type === 'presence_snapshot' || data.type === 'presence_update') && Array.isArray(data.onlineUsers)) {
+              setOnlineUsers(data.onlineUsers);
+            }
 
             // Instant data sync: Refresh tables only when an actual database mutation happens
             if (data.type === 'data_sync') {
@@ -1460,6 +1487,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       if (isAuth) {
         checkSyncVersion();
         fetchUnreadSummaries();
+        fetchOnlineUsers();
       }
     };
 
@@ -1473,6 +1501,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
         if (isAuth && typeof document !== 'undefined' && document.visibilityState !== 'hidden') {
           checkSyncVersion();
           fetchUnreadSummaries();
+          fetchOnlineUsers();
         }
       }
     }, 60000);
@@ -2917,13 +2946,14 @@ export function DataProvider({ children }: { children: ReactNode }) {
     accessRestrictions,
     unreadChatCount,
     setUnreadChatCount,
-    fetchUnreadSummaries
+    fetchUnreadSummaries,
+    onlineUsers
   }), [
     leads, clients, products, staff, attendance, payroll, vendors, jobs, invoices, holidays,
     deletedSundayDates, leaveRequests, leaveBalances, accessRestrictions, projects, activeFilterIntent,
     isPunchedIn, punchInTime, fieldDuties, activeJobTracker, workLogs, dailyRatings,
     dailyProgressRecords, employeeEvaluations, rolePermissions, currentUserRole, currentUser,
-    isPunchInModalOpen, unreadChatCount, fetchUnreadSummaries
+    isPunchInModalOpen, unreadChatCount, fetchUnreadSummaries, onlineUsers
   ]);
 
   return (

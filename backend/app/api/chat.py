@@ -50,6 +50,9 @@ class ConnectionManager:
                 if not self.active_connections[uid]:
                     del self.active_connections[uid]
 
+    def get_online_identifiers(self) -> List[str]:
+        return [uid for uid, conns in self.active_connections.items() if conns]
+
     async def send_personal_message(self, message: dict, user_id: str):
         if user_id in self.active_connections:
             for connection in list(self.active_connections[user_id]):
@@ -118,14 +121,28 @@ async def websocket_endpoint(
 
     canon_id = str(getattr(current_user, "id", requested_id))
     await manager.connect(websocket, canon_id, aliases=user_aliases)
+    online_payload = {"type": "presence_update", "onlineUsers": manager.get_online_identifiers()}
+    try:
+        await websocket.send_json({"type": "presence_snapshot", "onlineUsers": online_payload["onlineUsers"]})
+    except Exception:
+        pass
+    await manager.broadcast(online_payload)
     try:
         while True:
             # We just keep the connection alive, the client doesn't need to send messages via WS
             # They use the POST API to send, which triggers push
             await websocket.receive_text()
             # Could process typing indicators here in the future
-    except WebSocketDisconnect:
+    except (WebSocketDisconnect, Exception):
+        pass
+    finally:
         manager.disconnect(websocket, canon_id, aliases=user_aliases)
+        await manager.broadcast({"type": "presence_update", "onlineUsers": manager.get_online_identifiers()})
+
+
+@router.get("/online-users")
+async def get_online_users(_: Any = Depends(get_current_user)):
+    return {"onlineUsers": manager.get_online_identifiers()}
 
 class AttachmentSchema(BaseModel):
     name: str

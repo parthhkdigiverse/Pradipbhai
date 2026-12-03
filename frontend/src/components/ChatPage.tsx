@@ -40,7 +40,7 @@ interface Message {
 const COMMON_EMOJIS = ["👍", "❤️", "😂", "😮", "😢", "🙏", "🔥", "🎉", "👏", "✅"];
 
 export function ChatPage() {
-  const { staff, currentUser, fetchUnreadSummaries: refreshGlobalUnread } = useData();
+  const { staff, currentUser, fetchUnreadSummaries: refreshGlobalUnread, onlineUsers } = useData();
   const { dateFormat } = useSettings();
   const currentUserId = currentUser?.id || localStorage.getItem('userId') || '';
 
@@ -127,6 +127,28 @@ export function ChatPage() {
     return Math.max(summaryTime, lastMsgTime);
   };
 
+  const onlineUserSet = useMemo(
+    () => new Set((onlineUsers || []).map(u => String(u || '').trim().toLowerCase()).filter(Boolean)),
+    [onlineUsers]
+  );
+
+  const isStaffOnline = (s: any): boolean => {
+    const sId = String(s?.id || '').trim().toLowerCase();
+    const sEmail = String(s?.email || '').trim().toLowerCase();
+    if (sId && onlineUserSet.has(sId)) return true;
+    if (sEmail && onlineUserSet.has(sEmail)) return true;
+    if (
+      (sId === 'emp-admin' || sId === 'super-admin' || sEmail === 'admin@alphacreative.com' || sEmail === 'admin@alpha.com') &&
+      (onlineUserSet.has('emp-admin') ||
+        onlineUserSet.has('super-admin') ||
+        onlineUserSet.has('admin@alphacreative.com') ||
+        onlineUserSet.has('admin@alpha.com'))
+    ) {
+      return true;
+    }
+    return false;
+  };
+
   const MOCK_CONTACTS = useMemo(() => {
     return staff
       .filter(s => {
@@ -151,7 +173,7 @@ export function ChatPage() {
           email: s.email || '',
           role: s.role || 'Staff',
           type: 'team',
-          status: 'online',
+          status: isStaffOnline(s) ? 'online' : 'offline',
           lastMessage: summary?.lastMessage || 'No messages yet',
           time: summary?.time || '',
           createdAt: summary?.createdAt || null,
@@ -167,7 +189,7 @@ export function ChatPage() {
         }
         return a.name.localeCompare(b.name);
       });
-  }, [staff, currentUserId, currentUserEmail, isRootAdmin, contactSummaries, messages]);
+  }, [staff, currentUserId, currentUserEmail, isRootAdmin, contactSummaries, messages, onlineUserSet]);
 
   const [activeContactId, setActiveContactId] = useState<string | number | null>(null);
   const [messageText, setMessageText] = useState("");
@@ -914,7 +936,9 @@ export function ChatPage() {
                 >
                   <div className="relative">
                     <img src={contact.avatar} alt={contact.name} className="w-12 h-12 rounded-full border-2 border-white object-cover shadow-sm" />
-                    <span className={`absolute bottom-0 right-0 w-3 h-3 rounded-full border-2 border-white ${contact.status === 'online' ? 'bg-emerald-500' : 'bg-gray-400'}`}></span>
+                    {contact.status === 'online' && (
+                      <span className="absolute bottom-0 right-0 w-3 h-3 rounded-full border-2 border-white bg-emerald-500" title="Online"></span>
+                    )}
                   </div>
                   <div className="flex-1 min-w-0 text-left">
                     <div className="flex items-center justify-between gap-2 mb-0.5">
@@ -967,13 +991,15 @@ export function ChatPage() {
             <div className="flex items-center gap-3">
               <div className="relative">
                 <img src={activeContact.avatar} alt={activeContact.name} className="w-10 h-10 rounded-full border-2 border-white shadow-sm" />
-                <span className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full border-2 border-white ${activeContact.status === 'online' ? 'bg-emerald-500' : 'bg-gray-400'}`}></span>
+                {activeContact.status === 'online' && (
+                  <span className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full border-2 border-white bg-emerald-500"></span>
+                )}
               </div>
               <div>
                 <h3 className="text-base font-black text-gray-800 flex items-center gap-2">
                   {activeContact.name}
                 </h3>
-                <p className="text-[11px] font-bold text-emerald-600 tracking-wide">
+                <p className={`text-[11px] font-bold tracking-wide ${activeContact.status === 'online' ? 'text-emerald-600' : 'text-gray-400'}`}>
                   {activeContact.status === 'online' ? 'Online' : 'Offline'}
                 </p>
               </div>
