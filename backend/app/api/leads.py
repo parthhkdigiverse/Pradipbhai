@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, or_, cast, Text
 from app.database import get_db
-from app.db_utils import commit_with_handling, run_with_db_retry
+from app.db_utils import run_with_db_retry
 from app.models.lead import Lead
 from app.models.staff import Staff
 from app.schemas.lead import LeadCreate, LeadUpdate, LeadOut
@@ -95,7 +95,7 @@ async def create_lead(
     async def _insert(session: AsyncSession) -> dict:
         lead = Lead(
             id=lead_id,
-            company=lead_in.company,
+            company=(lead_in.company or "").strip(),
             contact=lead_in.contact,
             email=lead_in.email,
             phone=lead_in.phone,
@@ -124,16 +124,27 @@ async def update_lead(
     db: AsyncSession = Depends(get_db),
     _: Staff = Depends(require_permission("Create/Edit Leads")),
 ):
-    result = await db.execute(select(Lead).where(Lead.id == lead_id))
-    lead = result.scalar_one_or_none()
-    if not lead:
-        raise HTTPException(status_code=404, detail="Lead not found")
-    
-    for field, val in lead_in.model_dump(exclude_unset=True).items():
-        setattr(lead, field, val)
-        
-    await commit_with_handling(db, entity="lead", refresh_obj=lead)
-    return lead
+    updates = lead_in.model_dump(exclude_unset=True)
+
+    async def _update(session: AsyncSession) -> dict:
+        result = await session.execute(select(Lead).where(Lead.id == lead_id))
+        lead = result.scalar_one_or_none()
+        if not lead:
+            raise HTTPException(status_code=404, detail="Lead not found")
+
+        for field, val in updates.items():
+            if field == "company":
+                setattr(lead, "company", (val or "").strip())
+                continue
+            if field in ("status", "priority") and (val is None or not str(val).strip()):
+                continue
+            setattr(lead, field, val)
+
+        await session.commit()
+        await session.refresh(lead)
+        return LeadOut.model_validate(lead).model_dump()
+
+    return await run_with_db_retry(db, _update, entity="lead")
 
 @router.delete("/{lead_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_lead(
@@ -141,9 +152,12 @@ async def delete_lead(
     db: AsyncSession = Depends(get_db),
     _: Staff = Depends(require_permission("Delete Leads")),
 ):
-    result = await db.execute(select(Lead).where(Lead.id == lead_id))
-    lead = result.scalar_one_or_none()
-    if not lead:
-        raise HTTPException(status_code=404, detail="Lead not found")
-    await db.delete(lead)
-    await commit_with_handling(db, entity="lead", conflict_status=409)
+    async def _delete(session: AsyncSession) -> None:
+        result = await session.execute(select(Lead).where(Lead.id == lead_id))
+        lead = result.scalar_one_or_none()
+        if not lead:
+            raise HTTPException(status_code=404, detail="Lead not found")
+        await session.delete(lead)
+        await session.commit()
+
+    await run_with_db_retry(db, _delete, entity="lead", conflict_status=409)

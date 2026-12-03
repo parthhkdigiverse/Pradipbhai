@@ -770,7 +770,7 @@ export function LeadsPage() {
                 <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-500" />
                 <input 
                   type="text" 
-                  placeholder="Search by company, contact, email or phone..." 
+                  placeholder="Search by company, contact or phone..." 
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
                   className="w-full pl-9 pr-4 py-1.5 bg-white/60 border border-white/80 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary/50 transition-all text-gray-800 placeholder:text-gray-500"
@@ -837,7 +837,6 @@ export function LeadsPage() {
                                   </td>
                                   <td className="px-5 py-3">
                                     <input type="text" value={editRowData.contact} onChange={e => setEditRowData({...editRowData, contact: e.target.value})} className="w-full mb-1 px-2 py-1 bg-white/70 border border-primary rounded text-xs text-gray-800" placeholder="Contact" />
-                                    <input type="email" value={editRowData.email} onChange={e => setEditRowData({...editRowData, email: e.target.value})} className="w-full mb-1 px-2 py-1 bg-white/70 border border-primary rounded text-xs text-gray-800" placeholder="Email" />
                                     <input type="tel" value={editRowData.phone} onChange={e => setEditRowData({...editRowData, phone: e.target.value})} className="w-full px-2 py-1 bg-white/70 border border-primary rounded text-xs text-gray-800" placeholder="Phone" />
                                   </td>
                                   <td className="px-5 py-3">
@@ -893,7 +892,7 @@ export function LeadsPage() {
                                         >
                                           {expandedRowId === lead.id ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
                                         </button>
-                                        <span className="font-bold text-gray-800 text-sm">{lead.company}</span>
+                                        <span className="font-bold text-gray-800 text-sm">{lead.company || lead.contact || 'Unnamed Lead'}</span>
                                         <button 
                                           onClick={() => toggleHotLead(lead.id)}
                                           disabled={!canCreateEditLeads}
@@ -918,14 +917,18 @@ export function LeadsPage() {
                                   </td>
                                   <td className="px-5 py-3">
                                     <div className="flex flex-col">
-                                      <span className="text-[13px] font-bold text-gray-700">{lead.contact}</span>
+                                      <span className="text-[13px] font-bold text-gray-700">{lead.contact || '—'}</span>
                                       <div className="flex flex-col gap-1 mt-1">
-                                        <div className="flex items-center gap-1 text-[11px] text-gray-500">
-                                          <Mail className="w-3 h-3" /> {lead.email}
-                                        </div>
-                                        <div className="flex items-center gap-1 text-[11px] text-gray-500">
-                                          <Phone className="w-3 h-3" /> {lead.phone}
-                                        </div>
+                                        {lead.email && (
+                                          <div className="flex items-center gap-1 text-[11px] text-gray-500">
+                                            <Mail className="w-3 h-3" /> {lead.email}
+                                          </div>
+                                        )}
+                                        {lead.phone && (
+                                          <div className="flex items-center gap-1 text-[11px] text-gray-500">
+                                            <Phone className="w-3 h-3" /> {lead.phone}
+                                          </div>
+                                        )}
                                       </div>
                                     </div>
                                   </td>
@@ -1221,19 +1224,15 @@ export function LeadsPage() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1">
                   <label className="text-xs font-semibold text-gray-600 uppercase tracking-wider">
-                    Company Name <span className="text-red-500 ml-0.5">*</span>
+                    Company Name
                   </label>
-                  <input required type="text" value={formData.company} onChange={e => setFormData({...formData, company: e.target.value})} className="w-full px-3 py-2 bg-white/50 border border-white/60 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary/50 transition-all text-gray-800" placeholder="Acme Corp" />
+                  <input type="text" value={formData.company} onChange={e => setFormData({...formData, company: e.target.value})} className="w-full px-3 py-2 bg-white/50 border border-white/60 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary/50 transition-all text-gray-800" placeholder="Acme Corp" />
                 </div>
                 <div className="space-y-1">
                   <label className="text-xs font-semibold text-gray-600 uppercase tracking-wider">
-                    Contact Person <span className="text-red-500 ml-0.5">*</span>
+                    Contact Person
                   </label>
-                  <input required type="text" value={formData.contact} onChange={e => setFormData({...formData, contact: e.target.value})} className="w-full px-3 py-2 bg-white/50 border border-white/60 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary/50 transition-all text-gray-800" placeholder="John Doe" />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-gray-600 uppercase tracking-wider">Email</label>
-                  <input type="email" value={formData.email} onChange={e => setFormData({...formData, email: e.target.value})} className="w-full px-3 py-2 bg-white/50 border border-white/60 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary/50 transition-all text-gray-800" placeholder="john@example.com" />
+                  <input type="text" value={formData.contact} onChange={e => setFormData({...formData, contact: e.target.value})} className="w-full px-3 py-2 bg-white/50 border border-white/60 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary/50 transition-all text-gray-800" placeholder="John Doe" />
                 </div>
                 <div className="space-y-1">
                   <label className="text-xs font-semibold text-gray-600 uppercase tracking-wider">Phone</label>

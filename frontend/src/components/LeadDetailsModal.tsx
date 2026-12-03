@@ -184,16 +184,14 @@ export function LeadDetailsModal({ lead, onClose }: LeadDetailsModalProps) {
                   <span className="text-sm font-bold text-gray-800">{lead.contact || '—'}</span>
                 </div>
                 <div className="pt-2 border-t border-gray-200/60 space-y-1.5 text-xs">
-                  <div className="flex items-center gap-2 text-gray-700">
-                    <Mail className="w-3.5 h-3.5 text-gray-400 shrink-0" />
-                    {lead.email ? (
+                  {lead.email && (
+                    <div className="flex items-center gap-2 text-gray-700">
+                      <Mail className="w-3.5 h-3.5 text-gray-400 shrink-0" />
                       <a href={`mailto:${lead.email}`} className="hover:text-primary underline-offset-2 hover:underline truncate">
                         {lead.email}
                       </a>
-                    ) : (
-                      <span className="text-gray-400 italic">No email</span>
-                    )}
-                  </div>
+                    </div>
+                  )}
                   <div className="flex items-center gap-2 text-gray-700">
                     <Phone className="w-3.5 h-3.5 text-gray-400 shrink-0" />
                     {lead.phone ? (

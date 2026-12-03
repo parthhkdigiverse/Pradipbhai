@@ -42,7 +42,7 @@ def _validate_follow_ups_dates(
 
 
 class LeadBase(BaseModel):
-    company: str
+    company: Optional[str] = ""
     contact: Optional[str] = None
     email: Optional[str] = None
     phone: Optional[str] = None
@@ -60,7 +60,7 @@ class LeadBase(BaseModel):
 
 class LeadCreate(LeadBase):
     id: Optional[str] = Field(default=None, max_length=50)
-    company: str = Field(..., min_length=1, max_length=255)
+    company: Optional[str] = Field(default="", max_length=255)
     contact: Optional[str] = Field(default=None, max_length=255)
     email: Optional[str] = Field(default=None, max_length=255)
     phone: Optional[str] = Field(default=None, max_length=50)
