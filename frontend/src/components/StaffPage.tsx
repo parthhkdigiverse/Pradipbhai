@@ -5,7 +5,7 @@ import { useSettings } from '../context/SettingsContext';
 import { useConfirm } from '../context/ConfirmContext';
 import { useToast } from '../context/ToastContext';
 import { formatDate } from '../utils/dateFormatter';
-import { SearchableSelect } from './SearchableSelect';
+import { SearchableSelect, sortSelectOptions } from './SearchableSelect';
 
 const ROLES = ['Admin', 'Manager', 'Employee'];
 
@@ -326,10 +326,10 @@ export function StaffPage() {
           <SearchableSelect
             value={filterRole}
             onChange={setFilterRole}
-            options={[
+            options={sortSelectOptions([
               { value: 'All', label: 'All Roles' },
               ...uniqueRoles.map(r => ({ value: r, label: r }))
-            ]}
+            ])}
           />
         </div>
 

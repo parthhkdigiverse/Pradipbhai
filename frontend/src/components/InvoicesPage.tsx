@@ -6,7 +6,7 @@ import { useConfirm } from '../context/ConfirmContext';
 import { useToast } from '../context/ToastContext';
 import { formatDate } from '../utils/dateFormatter';
 import { localDateStr } from '../utils/dateUtils';
-import { SearchableSelect } from './SearchableSelect';
+import { SearchableSelect, sortSelectOptions } from './SearchableSelect';
 import { InvoicePreviewModal } from './InvoicePreviewModal';
 import { QuickAddClientModal } from './QuickAddClientModal';
 import { JobDetailsModal } from './JobDetailsModal';
@@ -680,10 +680,10 @@ export function InvoicesPage() {
           <SearchableSelect
             value={filterClient}
             onChange={setFilterClient}
-            options={[
+            options={sortSelectOptions([
               { value: 'All', label: 'All Clients' },
               ...clients.map(c => ({ value: c.id, label: c.company || c.name || c.contact || 'Client' }))
-            ]}
+            ])}
           />
         </div>
 
@@ -988,7 +988,7 @@ export function InvoicesPage() {
                       }
                       setSelectedClientId(newClientId);
                     }}
-                    options={clients.map(c => ({ value: c.id, label: c.company || c.name || c.contact || 'Client' }))}
+                    options={sortSelectOptions(clients.map(c => ({ value: c.id, label: c.company || c.name || c.contact || 'Client' })))}
                     placeholder="Select client..."
                     onCreateOption={(query) => {
                       setQuickClientName(query);
@@ -1102,11 +1102,11 @@ export function InvoicesPage() {
                                   ]);
                                 }
                               }}
-                              options={products.map(p => ({
+                              options={sortSelectOptions(products.map(p => ({
                                 value: p.id,
                                 label: `${p.name} ${p.price ? `(₹${p.price})` : ''}`,
                                 displayLabel: `+ Catalog Product`
-                              }))}
+                              })))}
                               placeholder="+ Add Product..."
                             />
                           </div>

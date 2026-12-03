@@ -5,7 +5,7 @@ import { useData } from '../context/DataContext';
 import { useConfirm } from '../context/ConfirmContext';
 import { useToast } from '../context/ToastContext';
 import { formatDate } from '../utils/dateFormatter';
-import { SearchableSelect } from './SearchableSelect';
+import { SearchableSelect, sortSelectOptions } from './SearchableSelect';
 
 export function SocialMediaPage() {
   const { dateFormat } = useSettings();
@@ -363,10 +363,10 @@ export function SocialMediaPage() {
           <SearchableSelect
             value={filterClient}
             onChange={setFilterClient}
-            options={[
+            options={sortSelectOptions([
               { value: 'All', label: 'All Clients' },
               ...uniqueClients.map(c => ({ value: c, label: c }))
-            ]}
+            ])}
           />
         </div>
 
@@ -767,7 +767,7 @@ export function SocialMediaPage() {
                 <SearchableSelect
                   value={selectedClientIdForSM}
                   onChange={setSelectedClientIdForSM}
-                  options={clients.map(c => ({ value: c.id, label: c.company || c.name || c.contact || 'Client' }))}
+                  options={sortSelectOptions(clients.map(c => ({ value: c.id, label: c.company || c.name || c.contact || 'Client' })))}
                   placeholder="Select client..."
                 />
               </div>

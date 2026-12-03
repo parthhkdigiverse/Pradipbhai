@@ -3,7 +3,7 @@ import { Calendar, Search, CheckCircle, Check, X, User, Clock, History, AlertTri
 import { useData } from '../context/DataContext';
 import { useSettings } from '../context/SettingsContext';
 import { formatDate } from '../utils/dateFormatter';
-import { SearchableSelect } from './SearchableSelect';
+import { SearchableSelect, sortSelectOptions } from './SearchableSelect';
 
 export function AttendancePage() {
   const { dateFormat } = useSettings();
@@ -485,10 +485,10 @@ export function AttendancePage() {
               <SearchableSelect
                 value={historyStaffId}
                 onChange={setHistoryStaffId}
-                options={[
+                options={sortSelectOptions([
                   { value: 'All', label: 'All Employees' },
                   ...displayStaff.map(s => ({ value: s.id, label: s.name }))
-                ]}
+                ])}
               />
             </div>
 

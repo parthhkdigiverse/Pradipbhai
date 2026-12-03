@@ -5,7 +5,7 @@ import { useData, unifyDesPrintJobs } from '../context/DataContext';
 import { useConfirm } from '../context/ConfirmContext';
 import { useToast } from '../context/ToastContext';
 import { formatDate } from '../utils/dateFormatter';
-import { SearchableSelect } from './SearchableSelect';
+import { SearchableSelect, sortSelectOptions } from './SearchableSelect';
 import { QuickAddClientModal } from './QuickAddClientModal';
 import { Pagination } from './Pagination';
 
@@ -493,7 +493,7 @@ export function ProjectsPage() {
                   <SearchableSelect
                     value={selectedClientId}
                     onChange={setSelectedClientId}
-                    options={clients.map(c => ({ value: c.id, label: c.company || c.name || c.contact || 'Client' }))}
+                    options={sortSelectOptions(clients.map(c => ({ value: c.id, label: c.company || c.name || c.contact || 'Client' })))}
                     placeholder="Select client..."
                     onCreateOption={canCreateEditClients ? (query) => {
                       setQuickClientName(query);
@@ -519,7 +519,7 @@ export function ProjectsPage() {
                       budget: autoBudget
                     }));
                   }}
-                  options={[
+                  options={sortSelectOptions([
                     { value: '', label: isEmployee ? 'Select product...' : 'Select product to auto-fetch price...' },
                     ...products.map(p => ({
                       value: p.id,
@@ -527,7 +527,7 @@ export function ProjectsPage() {
                         ? `${p.name} (₹${Number(p.price).toLocaleString('en-IN')})`
                         : p.name
                     }))
-                  ]}
+                  ])}
                   placeholder="Select product..."
                 />
               </div>

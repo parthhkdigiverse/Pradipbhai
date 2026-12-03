@@ -3,7 +3,7 @@ import { Search, LineChart, Briefcase, CheckCircle, Clock, FileText, Download, F
 import { useData, isDesigningJob, isPrintingJob, unifyDesPrintJobs } from '../context/DataContext';
 import { useSettings } from '../context/SettingsContext';
 import { formatDate } from '../utils/dateFormatter';
-import { SearchableSelect } from './SearchableSelect';
+import { SearchableSelect, sortSelectOptions } from './SearchableSelect';
 import { InvoicePreviewModal } from './InvoicePreviewModal';
 
 export function ReportsPage({ setCurrentPage }: { setCurrentPage?: (page: string) => void }) {
@@ -869,10 +869,10 @@ export function ReportsPage({ setCurrentPage }: { setCurrentPage?: (page: string
                     <SearchableSelect
                       value={jobFilterClient}
                       onChange={setJobFilterClient}
-                      options={[
+                      options={sortSelectOptions([
                         { value: 'All', label: 'All Clients' },
                         ...clients.map(c => ({ value: c.id, label: c.company }))
-                      ]}
+                      ])}
                     />
                   </div>
                   <div>
@@ -880,10 +880,10 @@ export function ReportsPage({ setCurrentPage }: { setCurrentPage?: (page: string
                     <SearchableSelect
                       value={jobFilterStaff}
                       onChange={setJobFilterStaff}
-                      options={[
+                      options={sortSelectOptions([
                         { value: 'All', label: 'All Staffs' },
                         ...staff.map(s => ({ value: s.id, label: s.name }))
-                      ]}
+                      ])}
                     />
                   </div>
                   <div>
@@ -891,10 +891,10 @@ export function ReportsPage({ setCurrentPage }: { setCurrentPage?: (page: string
                     <SearchableSelect
                       value={jobFilterProduct}
                       onChange={setJobFilterProduct}
-                      options={[
+                      options={sortSelectOptions([
                         { value: 'All', label: 'All Products' },
                         ...products.map(p => ({ value: p.id, label: p.name }))
-                      ]}
+                      ])}
                     />
                   </div>
                   <div>

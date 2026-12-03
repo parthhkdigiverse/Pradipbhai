@@ -7,7 +7,7 @@ import { useToast } from '../context/ToastContext';
 import { formatDate, parseJobStartTimeMs, formatPrintDays, formatTimelineDiff } from '../utils/dateFormatter';
 import { localDateStr, compareJobsByCreatedAsc } from '../utils/dateUtils';
 import { calculateLatePunchIn } from '../utils/attendanceUtils';
-import { SearchableSelect } from './SearchableSelect';
+import { SearchableSelect, sortSelectOptions } from './SearchableSelect';
 import { QuickAddClientModal } from './QuickAddClientModal';
 import { QuickAddProductModal } from './QuickAddProductModal';
 import { JobDetailsModal } from './JobDetailsModal';
@@ -1887,10 +1887,10 @@ export function JobsPage() {
             <SearchableSelect
               value={filterClient}
               onChange={setFilterClient}
-              options={[
+              options={sortSelectOptions([
                 { value: 'All', label: 'All Clients' },
                 ...clients.map(c => ({ value: c.id, label: c.company || c.name || c.contact || 'Client' }))
-              ]}
+              ])}
             />
           </div>
           <div>
@@ -1924,10 +1924,10 @@ export function JobsPage() {
             <SearchableSelect
               value={filterProduct}
               onChange={setFilterProduct}
-              options={[
+              options={sortSelectOptions([
                 { value: 'All', label: 'All Products' },
                 ...products.map(p => ({ value: p.id, label: p.name }))
-              ]}
+              ])}
             />
           </div>
           {!isEmployee && (
@@ -2750,7 +2750,7 @@ export function JobsPage() {
                   <SearchableSelect
                     value={formData.clientId}
                     onChange={val => setFormData({...formData, clientId: val, projectId: ''})}
-                    options={clients.map(c => ({ value: c.id, label: c.company || c.name || c.contact || 'Client' }))}
+                    options={sortSelectOptions(clients.map(c => ({ value: c.id, label: c.company || c.name || c.contact || 'Client' })))}
                     placeholder="Select client by name..."
                     onCreateOption={(query) => {
                       setQuickClientName(query);
@@ -2765,10 +2765,10 @@ export function JobsPage() {
                     value={formData.projectId}
                     onChange={val => setFormData({...formData, projectId: val})}
                     disabled={!formData.clientId}
-                    options={[
+                    options={sortSelectOptions([
                       { value: '', label: 'No specific project' },
                       ...(formData.clientId && clients.find(c => c.id === formData.clientId)?.projects?.map((p: any) => ({ value: p.name, label: p.name })) || [])
-                    ]}
+                    ])}
                     placeholder="Select project..."
                   />
                 </div>
@@ -2851,7 +2851,7 @@ export function JobsPage() {
                         ...(autoDue ? { dueDate: autoDue } : {})
                       }));
                     }}
-                    options={[
+                    options={sortSelectOptions([
                       { value: '', label: `Search ${newJobType === 'Des+Print' ? '' : newJobType + ' '}products...` },
                       ...products
                         .filter(p => {
@@ -2868,7 +2868,7 @@ export function JobsPage() {
                           if (meta) labelStr += ` (${meta})`;
                           return { value: p.id, label: labelStr };
                         })
-                    ]}
+                    ])}
                     placeholder={`Search ${newJobType === 'Des+Print' ? '' : newJobType + ' '}products...`}
                     onCreateOption={(query) => {
                       setQuickProductName(query);
@@ -2951,10 +2951,10 @@ export function JobsPage() {
                     <SearchableSelect
                       value={formData.printerId}
                       onChange={val => setFormData({...formData, printerId: val})}
-                      options={[
+                      options={sortSelectOptions([
                         { value: '', label: 'Select Printer' },
                         ...vendors.map(v => ({ value: v.id, label: v.name }))
-                      ]}
+                      ])}
                       placeholder="Select printer vendor..."
                     />
                   </div>

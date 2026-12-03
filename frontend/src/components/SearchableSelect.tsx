@@ -9,6 +9,26 @@ export interface SearchableSelectOption {
   displayLabel?: string;
 }
 
+/**
+ * Sorts dropdown options alphabetically by label (case-insensitive, natural numeric),
+ * keeping any leading sentinel options (`value === 'All'`, `''`, or `'Unassigned'`) pinned at the top.
+ */
+export function sortSelectOptions(options: SearchableSelectOption[]): SearchableSelectOption[] {
+  const pinned: SearchableSelectOption[] = [];
+  const rest: SearchableSelectOption[] = [];
+  for (const opt of options) {
+    if (rest.length === 0 && (opt.value === 'All' || opt.value === '' || opt.value === 'Unassigned')) {
+      pinned.push(opt);
+    } else {
+      rest.push(opt);
+    }
+  }
+  rest.sort((a, b) =>
+    (a.label || '').localeCompare(b.label || '', undefined, { sensitivity: 'base', numeric: true })
+  );
+  return [...pinned, ...rest];
+}
+
 interface SearchableSelectProps {
   value: string;
   onChange: (value: string) => void;

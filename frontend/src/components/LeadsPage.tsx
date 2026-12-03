@@ -9,7 +9,7 @@ import { useData } from '../context/DataContext';
 import { useConfirm } from '../context/ConfirmContext';
 import { useToast } from '../context/ToastContext';
 import { formatDate } from '../utils/dateFormatter';
-import { SearchableSelect } from './SearchableSelect';
+import { SearchableSelect, sortSelectOptions } from './SearchableSelect';
 import { Pagination } from './Pagination';
 
 const DEFAULT_CATEGORIES = ['Hot Lead', 'Warm Lead', 'Cold Lead'];
@@ -593,10 +593,10 @@ export function LeadsPage() {
                   <SearchableSelect
                     value={filterCategory}
                     onChange={setFilterCategory}
-                    options={[
+                    options={sortSelectOptions([
                       { value: 'All', label: 'All Categories' },
                       ...leadCategories.map(c => ({ value: c, label: c }))
-                    ]}
+                    ])}
                   />
                 </div>
                 <div>
@@ -604,13 +604,13 @@ export function LeadsPage() {
                   <SearchableSelect
                     value={filterSource}
                     onChange={setFilterSource}
-                    options={[
+                    options={sortSelectOptions([
                       { value: 'All', label: 'All Sources' },
                       { value: 'Website', label: 'Website' },
                       { value: 'Referral', label: 'Referral' },
                       { value: 'Cold Call', label: 'Cold Call' },
                       { value: 'Event', label: 'Event' }
-                    ]}
+                    ])}
                   />
                 </div>
                 <div>
