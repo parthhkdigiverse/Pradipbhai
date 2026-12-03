@@ -210,6 +210,7 @@ export function ChatPage() {
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const messageInputRef = useRef<HTMLTextAreaElement>(null);
   const chatContainerRef = useRef<HTMLDivElement>(null);
   const prevScrollStateRef = useRef<{ contactId: string | number | null; msgCount: number; attCount: number }>({
     contactId: null,
@@ -256,6 +257,15 @@ export function ChatPage() {
       delete (window as any).__activeChatThread;
     };
   }, [activeContactId, activeContact?.email]);
+
+  // Focus the chat message input directly when a conversation is opened or reply/edit is triggered
+  useEffect(() => {
+    if (!activeContactId) return;
+    const raf = requestAnimationFrame(() => {
+      messageInputRef.current?.focus();
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [activeContactId, replyingTo, editingMsgId]);
 
   const updateMessagesForKey = (
     targetKey: string | number,
@@ -929,6 +939,7 @@ export function ChatPage() {
                       ...prev,
                       [contact.id]: { ...prev[contact.id], unread: 0 }
                     } : prev);
+                    requestAnimationFrame(() => messageInputRef.current?.focus());
                   }}
                   className={`w-full flex items-center gap-3 p-3 rounded-2xl transition-all ${
                     activeContactId === contact.id ? 'bg-primary/10 border-primary/40 shadow-sm' : 'hover:bg-white/40 border-transparent'
@@ -1338,6 +1349,7 @@ export function ChatPage() {
                       onClick={() => {
                         setMessageText(prev => prev + emoji);
                         setEmojiPickerOpen(false);
+                        requestAnimationFrame(() => messageInputRef.current?.focus());
                       }}
                       className="text-xl p-2 hover:bg-gray-100 rounded-xl transition-transform hover:scale-110"
                     >
@@ -1369,6 +1381,7 @@ export function ChatPage() {
 
               {/* Multiline Textarea Input (Shift+Enter for newline, Enter to send) */}
               <textarea 
+                ref={messageInputRef}
                 rows={1}
                 value={messageText}
                 onChange={(e) => setMessageText(e.target.value)}
