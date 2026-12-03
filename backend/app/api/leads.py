@@ -99,7 +99,7 @@ async def create_lead(
             contact=lead_in.contact,
             email=lead_in.email,
             phone=lead_in.phone,
-            source=lead_in.source or "Website",
+            source=lead_in.source or "Other",
             category=lead_in.category or "Hot Lead",
             status=lead_in.status or "Lead",
             priority=lead_in.priority or "High",

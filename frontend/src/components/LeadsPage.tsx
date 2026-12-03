@@ -14,6 +14,7 @@ import { Pagination } from './Pagination';
 import { LeadDetailsModal } from './LeadDetailsModal';
 
 const DEFAULT_CATEGORIES = ['Hot Lead', 'Warm Lead', 'Cold Lead'];
+const DEFAULT_SOURCES = ['Social Media', 'Referral', 'India Mart', 'Google', 'Other'];
 
 export function LeadsPage() {
   const { dateFormat } = useSettings();
@@ -48,16 +49,81 @@ export function LeadsPage() {
   });
   const [showCategoryManager, setShowCategoryManager] = useState(false);
   const [newCategoryInput, setNewCategoryInput] = useState('');
+  const [editingCategory, setEditingCategory] = useState<{ original: string; value: string } | null>(null);
 
   useEffect(() => {
     localStorage.setItem('app_lead_categories', JSON.stringify(leadCategories));
   }, [leadCategories]);
 
+  // Dynamic Lead Sources
+  const [leadSources, setLeadSources] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem('app_lead_sources');
+      return saved ? JSON.parse(saved) : DEFAULT_SOURCES;
+    } catch { return DEFAULT_SOURCES; }
+  });
+  const [showSourceManager, setShowSourceManager] = useState(false);
+  const [newSourceInput, setNewSourceInput] = useState('');
+  const [editingSource, setEditingSource] = useState<{ original: string; value: string } | null>(null);
+
+  useEffect(() => {
+    localStorage.setItem('app_lead_sources', JSON.stringify(leadSources));
+  }, [leadSources]);
+
+  const normalizeSourceKey = (val: string) => String(val || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
+
+  const resolveSourceOption = (rawSource: string) => {
+    const key = normalizeSourceKey(rawSource);
+    if (!key) return '';
+    return leadSources.find(s => normalizeSourceKey(s) === key) || rawSource.trim();
+  };
+
+  const availableSources = useMemo(() => {
+    const seen = new Set(leadSources.map(normalizeSourceKey));
+    const combined = [...leadSources];
+    leads.forEach(l => {
+      const src = String(l?.source || '').trim();
+      const key = normalizeSourceKey(src);
+      if (src && !seen.has(key)) {
+        seen.add(key);
+        combined.push(src);
+      }
+    });
+    return combined;
+  }, [leadSources, leads]);
+
   const handleAddCategory = () => {
     const trimmed = newCategoryInput.trim();
-    if (!trimmed || leadCategories.includes(trimmed)) return;
+    if (!trimmed || leadCategories.some(c => c.toLowerCase() === trimmed.toLowerCase())) return;
     setLeadCategories(prev => [...prev, trimmed]);
     setNewCategoryInput('');
+  };
+
+  const handleSaveRenameCategory = async () => {
+    if (!editingCategory) return;
+    const trimmed = editingCategory.value.trim();
+    if (!trimmed) {
+      toast.warning('Category name cannot be empty.');
+      return;
+    }
+    if (
+      trimmed.toLowerCase() !== editingCategory.original.toLowerCase() &&
+      leadCategories.some(c => c.toLowerCase() === trimmed.toLowerCase())
+    ) {
+      toast.warning('This category already exists.');
+      return;
+    }
+    const oldName = editingCategory.original;
+    setLeadCategories(prev => prev.map(c => (c === oldName ? trimmed : c)));
+    if (filterCategory === oldName) setFilterCategory(trimmed);
+    setEditingCategory(null);
+
+    const affected = leads.filter(l => l.category === oldName);
+    if (affected.length > 0 && trimmed !== oldName) {
+      await Promise.all(
+        affected.map(l => updateLead(l.id, { category: trimmed }).catch(() => null))
+      );
+    }
   };
 
   const handleDeleteCategory = (cat: string) => {
@@ -67,6 +133,52 @@ export function LeadsPage() {
       return;
     }
     setLeadCategories(prev => prev.filter(c => c !== cat));
+  };
+
+  const handleAddSource = () => {
+    const trimmed = newSourceInput.trim();
+    if (!trimmed || leadSources.some(s => normalizeSourceKey(s) === normalizeSourceKey(trimmed))) return;
+    setLeadSources(prev => [...prev, trimmed]);
+    setNewSourceInput('');
+  };
+
+  const handleSaveRenameSource = async () => {
+    if (!editingSource) return;
+    const trimmed = editingSource.value.trim();
+    if (!trimmed) {
+      toast.warning('Source name cannot be empty.');
+      return;
+    }
+    if (
+      normalizeSourceKey(trimmed) !== normalizeSourceKey(editingSource.original) &&
+      leadSources.some(s => normalizeSourceKey(s) === normalizeSourceKey(trimmed))
+    ) {
+      toast.warning('This source already exists.');
+      return;
+    }
+    const oldName = editingSource.original;
+    const oldKey = normalizeSourceKey(oldName);
+    setLeadSources(prev => prev.map(s => (s === oldName ? trimmed : s)));
+    if (normalizeSourceKey(filterSource) === oldKey) setFilterSource(trimmed);
+    if (normalizeSourceKey(formData.source) === oldKey) setFormData(prev => ({ ...prev, source: trimmed }));
+    setEditingSource(null);
+
+    const affected = leads.filter(l => normalizeSourceKey(l.source) === oldKey);
+    if (affected.length > 0 && trimmed !== oldName) {
+      await Promise.all(
+        affected.map(l => updateLead(l.id, { source: trimmed }).catch(() => null))
+      );
+    }
+  };
+
+  const handleDeleteSource = (src: string) => {
+    const srcKey = normalizeSourceKey(src);
+    const matching = leads.filter(l => normalizeSourceKey(l.source) === srcKey);
+    if (matching.length > 0) {
+      toast.warning(`Cannot delete "${src}" — ${matching.length} lead(s) use this source. Reassign them first.`);
+      return;
+    }
+    setLeadSources(prev => prev.filter(s => s !== src));
   };
 
   const resetFilters = () => {
@@ -230,7 +342,7 @@ export function LeadsPage() {
       contact: lead.contact || '',
       email: lead.email || '',
       phone: lead.phone || '',
-      source: lead.source || '',
+      source: resolveSourceOption(lead.source || ''),
       description: lead.description || '',
       status: lead.status === 'New' ? 'Lead' : (lead.status || 'Lead'),
     });
@@ -284,7 +396,7 @@ export function LeadsPage() {
     contact: '',
     email: '',
     phone: '',
-    source: '',
+    source: DEFAULT_SOURCES[0],
     category: 'Warm Lead',
     status: 'Lead',
     expectedIncome: '',
@@ -303,7 +415,7 @@ export function LeadsPage() {
       contact: '',
       email: '',
       phone: '',
-      source: '',
+      source: leadSources[0] || DEFAULT_SOURCES[0],
       category: 'Warm Lead',
       status: 'Lead',
       expectedIncome: '',
@@ -336,7 +448,7 @@ export function LeadsPage() {
           contact: lead.contact || '',
           email: lead.email || '',
           phone: lead.phone || '',
-          source: lead.source || '',
+          source: resolveSourceOption(lead.source || ''),
           category: lead.category || 'Warm Lead',
           status: lead.status === 'New' ? 'Lead' : (lead.status || 'Lead'),
           expectedIncome: lead.expectedIncome !== undefined && lead.expectedIncome !== null ? String(lead.expectedIncome) : '',
@@ -464,7 +576,7 @@ export function LeadsPage() {
       // 3. Master Filters
       if (filterStatus !== 'All' && lead.status !== filterStatus) return false;
       if (filterCategory !== 'All' && lead.category !== filterCategory) return false;
-      if (filterSource !== 'All' && lead.source !== filterSource) return false;
+      if (filterSource !== 'All' && normalizeSourceKey(lead.source) !== normalizeSourceKey(filterSource)) return false;
       if (filterPriority !== 'All' && lead.priority !== filterPriority) return false;
       
       if (filterDateFrom && lead.date && new Date(lead.date) < new Date(filterDateFrom)) return false;
@@ -567,9 +679,12 @@ export function LeadsPage() {
         <div>
           <h1 className="text-3xl font-bold text-gray-800 drop-shadow-sm mb-1">Sales Management</h1>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-3 flex-wrap">
           <button
-            onClick={() => setShowCategoryManager(m => !m)}
+            onClick={() => {
+              setShowCategoryManager(m => !m);
+              setShowSourceManager(false);
+            }}
             className={`px-4 py-2 rounded-xl text-sm font-bold border transition-all hover:-translate-y-0.5 flex items-center gap-2 ${
               showCategoryManager
                 ? 'bg-primary/10 text-primary border-primary/30'
@@ -578,6 +693,20 @@ export function LeadsPage() {
           >
             <Settings2 className="w-4 h-4" />
             Manage Categories
+          </button>
+          <button
+            onClick={() => {
+              setShowSourceManager(m => !m);
+              setShowCategoryManager(false);
+            }}
+            className={`px-4 py-2 rounded-xl text-sm font-bold border transition-all hover:-translate-y-0.5 flex items-center gap-2 ${
+              showSourceManager
+                ? 'bg-primary/10 text-primary border-primary/30'
+                : 'bg-white/60 text-gray-600 border-white/60 hover:bg-white/80'
+            }`}
+          >
+            <Settings2 className="w-4 h-4" />
+            Manage Sources
           </button>
           {canCreateEditLeads && (
             <button 
@@ -597,12 +726,50 @@ export function LeadsPage() {
           <div className="flex items-center gap-2 mb-4">
             <Tag className="w-4 h-4 text-primary" />
             <h3 className="font-bold text-gray-800 text-sm">Lead Categories</h3>
-            <span className="text-xs text-gray-400 ml-1">— Add or remove categories for grouping leads</span>
+            <span className="text-xs text-gray-400 ml-1">— Add, edit, or remove categories for grouping leads</span>
           </div>
           <div className="flex flex-wrap gap-2 mb-4">
             {leadCategories.map(cat => {
               const count = leads.filter(l => l.category === cat).length;
-              return (
+              const isEditingCat = editingCategory?.original === cat;
+              return isEditingCat && editingCategory ? (
+                <div
+                  key={cat}
+                  className="flex items-center gap-1.5 px-2.5 py-1 bg-white border border-primary rounded-full text-sm shadow-sm"
+                >
+                  <input
+                    type="text"
+                    value={editingCategory.value}
+                    onChange={e => setEditingCategory({ ...editingCategory, value: e.target.value })}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleSaveRenameCategory();
+                      } else if (e.key === 'Escape') {
+                        setEditingCategory(null);
+                      }
+                    }}
+                    className="w-32 text-xs font-semibold text-gray-800 focus:outline-none"
+                    autoFocus
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSaveRenameCategory}
+                    className="w-4 h-4 rounded-full flex items-center justify-center text-emerald-600 hover:bg-emerald-50"
+                    title="Save category name"
+                  >
+                    <Check className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditingCategory(null)}
+                    className="w-4 h-4 rounded-full flex items-center justify-center text-gray-400 hover:bg-gray-100"
+                    title="Cancel"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              ) : (
                 <div
                   key={cat}
                   className="flex items-center gap-1.5 px-3 py-1.5 bg-white border border-gray-200 rounded-full text-sm font-semibold text-gray-700 shadow-sm"
@@ -610,8 +777,17 @@ export function LeadsPage() {
                   <span>{cat}</span>
                   <span className="text-[10px] text-gray-400 font-normal">({count})</span>
                   <button
+                    type="button"
+                    onClick={() => setEditingCategory({ original: cat, value: cat })}
+                    className="ml-0.5 w-4 h-4 rounded-full flex items-center justify-center text-gray-400 hover:text-primary hover:bg-primary/10 transition-colors"
+                    title={`Edit "${cat}" category`}
+                  >
+                    <Edit className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => handleDeleteCategory(cat)}
-                    className="ml-1 w-4 h-4 rounded-full flex items-center justify-center text-gray-400 hover:text-rose-500 hover:bg-rose-50 transition-colors"
+                    className="w-4 h-4 rounded-full flex items-center justify-center text-gray-400 hover:text-rose-500 hover:bg-rose-50 transition-colors"
                     title={`Delete "${cat}" category`}
                   >
                     <X className="w-3 h-3" />
@@ -634,14 +810,116 @@ export function LeadsPage() {
             />
             <button
               onClick={handleAddCategory}
-              disabled={!newCategoryInput.trim() || leadCategories.includes(newCategoryInput.trim())}
+              disabled={!newCategoryInput.trim() || leadCategories.some(c => c.toLowerCase() === newCategoryInput.trim().toLowerCase())}
               className="px-4 py-2 bg-primary text-white rounded-xl text-sm font-bold disabled:opacity-40 disabled:cursor-not-allowed hover:bg-primary/90 transition-all flex items-center gap-1.5"
             >
               <Plus className="w-4 h-4" /> Add
             </button>
           </div>
-          {newCategoryInput.trim() && leadCategories.includes(newCategoryInput.trim()) && (
+          {newCategoryInput.trim() && leadCategories.some(c => c.toLowerCase() === newCategoryInput.trim().toLowerCase()) && (
             <p className="text-xs text-rose-500 mt-1.5 font-semibold">This category already exists.</p>
+          )}
+        </div>
+      )}
+
+      {/* Source Manager Panel */}
+      {showSourceManager && (
+        <div className="glass-panel border border-white/60 rounded-2xl p-5 mb-6 bg-white/50 backdrop-blur-md shadow-sm animate-in fade-in slide-in-from-top-2 duration-200">
+          <div className="flex items-center gap-2 mb-4">
+            <Tag className="w-4 h-4 text-primary" />
+            <h3 className="font-bold text-gray-800 text-sm">Lead Sources</h3>
+            <span className="text-xs text-gray-400 ml-1">— Add, edit, or remove source dropdown options</span>
+          </div>
+          <div className="flex flex-wrap gap-2 mb-4">
+            {leadSources.map(src => {
+              const count = leads.filter(l => normalizeSourceKey(l.source) === normalizeSourceKey(src)).length;
+              const isEditingSrc = editingSource?.original === src;
+              return isEditingSrc && editingSource ? (
+                <div
+                  key={src}
+                  className="flex items-center gap-1.5 px-2.5 py-1 bg-white border border-primary rounded-full text-sm shadow-sm"
+                >
+                  <input
+                    type="text"
+                    value={editingSource.value}
+                    onChange={e => setEditingSource({ ...editingSource, value: e.target.value })}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleSaveRenameSource();
+                      } else if (e.key === 'Escape') {
+                        setEditingSource(null);
+                      }
+                    }}
+                    className="w-32 text-xs font-semibold text-gray-800 focus:outline-none"
+                    autoFocus
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSaveRenameSource}
+                    className="w-4 h-4 rounded-full flex items-center justify-center text-emerald-600 hover:bg-emerald-50"
+                    title="Save source name"
+                  >
+                    <Check className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditingSource(null)}
+                    className="w-4 h-4 rounded-full flex items-center justify-center text-gray-400 hover:bg-gray-100"
+                    title="Cancel"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              ) : (
+                <div
+                  key={src}
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-white border border-gray-200 rounded-full text-sm font-semibold text-gray-700 shadow-sm"
+                >
+                  <span>{src}</span>
+                  <span className="text-[10px] text-gray-400 font-normal">({count})</span>
+                  <button
+                    type="button"
+                    onClick={() => setEditingSource({ original: src, value: src })}
+                    className="ml-0.5 w-4 h-4 rounded-full flex items-center justify-center text-gray-400 hover:text-primary hover:bg-primary/10 transition-colors"
+                    title={`Edit "${src}" source`}
+                  >
+                    <Edit className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteSource(src)}
+                    className="w-4 h-4 rounded-full flex items-center justify-center text-gray-400 hover:text-rose-500 hover:bg-rose-50 transition-colors"
+                    title={`Delete "${src}" source`}
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              );
+            })}
+            {leadSources.length === 0 && (
+              <span className="text-sm text-gray-400 italic">No sources yet. Add one below.</span>
+            )}
+          </div>
+          <div className="flex items-center gap-2 max-w-sm">
+            <input
+              type="text"
+              value={newSourceInput}
+              onChange={e => setNewSourceInput(e.target.value)}
+              onKeyDown={e => e.key === 'Enter' && handleAddSource()}
+              placeholder="e.g. Justdial, Walk-in..."
+              className="flex-1 px-3 py-2 bg-white border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary/50 transition-all text-gray-800"
+            />
+            <button
+              onClick={handleAddSource}
+              disabled={!newSourceInput.trim() || leadSources.some(s => normalizeSourceKey(s) === normalizeSourceKey(newSourceInput))}
+              className="px-4 py-2 bg-primary text-white rounded-xl text-sm font-bold disabled:opacity-40 disabled:cursor-not-allowed hover:bg-primary/90 transition-all flex items-center gap-1.5"
+            >
+              <Plus className="w-4 h-4" /> Add
+            </button>
+          </div>
+          {newSourceInput.trim() && leadSources.some(s => normalizeSourceKey(s) === normalizeSourceKey(newSourceInput)) && (
+            <p className="text-xs text-rose-500 mt-1.5 font-semibold">This source already exists.</p>
           )}
         </div>
       )}
@@ -737,10 +1015,7 @@ export function LeadsPage() {
                     onChange={setFilterSource}
                     options={sortSelectOptions([
                       { value: 'All', label: 'All Sources' },
-                      { value: 'Website', label: 'Website' },
-                      { value: 'Referral', label: 'Referral' },
-                      { value: 'Cold Call', label: 'Cold Call' },
-                      { value: 'Event', label: 'Event' }
+                      ...availableSources.map(s => ({ value: s, label: s }))
                     ])}
                   />
                 </div>
@@ -840,7 +1115,16 @@ export function LeadsPage() {
                                     <input type="tel" value={editRowData.phone} onChange={e => setEditRowData({...editRowData, phone: e.target.value})} className="w-full px-2 py-1 bg-white/70 border border-primary rounded text-xs text-gray-800" placeholder="Phone" />
                                   </td>
                                   <td className="px-5 py-3">
-                                    <input type="text" value={editRowData.source} onChange={e => setEditRowData({...editRowData, source: e.target.value})} className="w-full px-2 py-1 bg-white/70 border border-primary rounded text-xs text-gray-800" placeholder="Source" />
+                                    <select
+                                      value={editRowData.source || ''}
+                                      onChange={e => setEditRowData({...editRowData, source: e.target.value})}
+                                      className="w-full px-2 py-1 bg-white/70 border border-primary rounded text-xs text-gray-800"
+                                    >
+                                      {!editRowData.source && <option value="">Select Source...</option>}
+                                      {availableSources.map(src => (
+                                        <option key={src} value={src}>{src}</option>
+                                      ))}
+                                    </select>
                                   </td>
                                   <td className="px-5 py-3">
                                     <select value={editRowData.status} onChange={e => setEditRowData({...editRowData, status: e.target.value})} className="w-full px-2 py-1 bg-white/70 border border-primary rounded text-xs text-gray-800">
@@ -1240,7 +1524,12 @@ export function LeadsPage() {
                 </div>
                 <div className="space-y-1">
                   <label className="text-xs font-semibold text-gray-600 uppercase tracking-wider">Source</label>
-                  <input type="text" value={formData.source} onChange={e => setFormData({...formData, source: e.target.value})} className="w-full px-3 py-2 bg-white/50 border border-white/60 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary/50 transition-all text-gray-800" placeholder="e.g. Website, Referral" />
+                  <SearchableSelect
+                    value={formData.source}
+                    onChange={val => setFormData({...formData, source: val})}
+                    options={availableSources.map(s => ({ value: s, label: s }))}
+                    placeholder="Select Source..."
+                  />
                 </div>
                 <div className="space-y-1">
                   <label className="text-xs font-semibold text-gray-600 uppercase tracking-wider">Expected Income</label>
