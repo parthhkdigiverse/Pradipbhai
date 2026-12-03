@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Depends, Request
@@ -5,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from app.config import settings
-from app.database import init_db
+from app.database import init_db, AsyncSessionLocal
 from app.sync_state import get_sync_version, bump_sync_version
 
 logger = logging.getLogger(__name__)
@@ -40,7 +41,30 @@ async def lifespan(app: FastAPI):
         await init_db()
     except Exception as e:
         print(f"⚠️ Database initialization notice: {e}")
-    yield
+
+    async def _auto_absent_worker():
+        from app.api.attendance import sync_auto_absent_records
+        while True:
+            try:
+                async with AsyncSessionLocal() as session:
+                    created = await sync_auto_absent_records(session, force=True)
+                    if created > 0:
+                        bump_sync_version("attendance")
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("Auto-absent periodic sync notice: %s", exc)
+            await asyncio.sleep(900)
+
+    worker_task = asyncio.create_task(_auto_absent_worker())
+    try:
+        yield
+    finally:
+        worker_task.cancel()
+        try:
+            await worker_task
+        except asyncio.CancelledError:
+            pass
 
 app = FastAPI(
     title="Alpha Creative CRM/ERP API",

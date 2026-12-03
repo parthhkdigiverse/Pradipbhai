@@ -549,6 +549,20 @@ export function Header({
     const existingRecord = attendance.find(a => (a.staffId || a.staff_id) === loggedStaffId && a.date === todayStr);
 
     try {
+      const loggedStaff = staff.find((s: any) => s.id === (currentUser?.id || '') || (s.email && s.email.toLowerCase() === currentUser?.email?.toLowerCase()));
+      const effectiveStartTime = loggedStaff?.officeStartTime || loggedStaff?.office_start_time || (currentUser as any)?.officeStartTime || officeStartTime;
+      const shouldComputeLate = !existingRecord || !existingRecord.status || existingRecord.status === 'Absent' || existingRecord.status === 'Unmarked';
+      const lateCalc = shouldComputeLate
+        ? calculateLatePunchIn(
+            checkInStr,
+            effectiveStartTime,
+            lateBufferMinutes,
+            enableLatePenalty,
+            latePenaltyAction,
+            latePenaltyAmount
+          )
+        : null;
+
       if (existingRecord) {
         const existingPunches = existingRecord.punches || [];
         const closedPunches = existingPunches.map((p: any) => {
@@ -557,53 +571,41 @@ export function Header({
         });
         const newPunches = [...closedPunches, { in: checkInStr, out: '' }];
         await updateAttendance(existingRecord.id, {
-          status: existingRecord.status || 'Present',
+          status: lateCalc ? (lateCalc.status || 'Present') : (existingRecord.status || 'Present'),
           check_in: existingRecord.checkIn || existingRecord.check_in || checkInStr,
           punches: newPunches,
-          is_late: existingRecord.isLate || existingRecord.is_late || false,
-          late_minutes: existingRecord.lateMinutes || existingRecord.late_minutes || 0,
-          penalty_amount: existingRecord.penaltyAmount || existingRecord.penalty_amount || 0,
-          warning_note: existingRecord.warningNote || existingRecord.warning_note || '',
+          is_late: lateCalc ? lateCalc.isLate : (existingRecord.isLate || existingRecord.is_late || false),
+          late_minutes: lateCalc ? lateCalc.lateMinutes : (existingRecord.lateMinutes || existingRecord.late_minutes || 0),
+          penalty_amount: lateCalc ? lateCalc.penaltyAmount : (existingRecord.penaltyAmount || existingRecord.penalty_amount || 0),
+          warning_note: lateCalc ? lateCalc.warningNote : (existingRecord.warningNote || existingRecord.warning_note || ''),
           pincode: pinCode || undefined,
           is_punch: true
         });
       } else {
-        const loggedStaff = staff.find((s: any) => s.id === (currentUser?.id || '') || (s.email && s.email.toLowerCase() === currentUser?.email?.toLowerCase()));
-        const effectiveStartTime = loggedStaff?.officeStartTime || loggedStaff?.office_start_time || (currentUser as any)?.officeStartTime || officeStartTime;
-
-        const lateCalc = calculateLatePunchIn(
-          checkInStr,
-          effectiveStartTime,
-          lateBufferMinutes,
-          enableLatePenalty,
-          latePenaltyAction,
-          latePenaltyAmount
-        );
-
         await addAttendance({
           staff_id: loggedStaffId,
           staff_name: loggedStaffName,
           date: todayStr,
-          status: lateCalc.status || 'Present',
+          status: lateCalc?.status || 'Present',
           check_in: checkInStr,
           check_out: '',
           punches: [{ in: checkInStr, out: '' }],
-          is_late: lateCalc.isLate,
-          late_minutes: lateCalc.lateMinutes,
-          penalty_amount: lateCalc.penaltyAmount,
-          warning_note: lateCalc.warningNote,
+          is_late: lateCalc?.isLate || false,
+          late_minutes: lateCalc?.lateMinutes || 0,
+          penalty_amount: lateCalc?.penaltyAmount || 0,
+          warning_note: lateCalc?.warningNote || '',
           pincode: pinCode || undefined,
           is_punch: true
         });
+      }
 
-        if (lateCalc.isLate) {
-          setLateWarningAlert({
-            note: lateCalc.warningNote,
-            lateMins: lateCalc.lateMinutes,
-            penalty: lateCalc.penaltyAmount,
-            action: latePenaltyAction
-          });
-        }
+      if (lateCalc?.isLate) {
+        setLateWarningAlert({
+          note: lateCalc.warningNote,
+          lateMins: lateCalc.lateMinutes,
+          penalty: lateCalc.penaltyAmount,
+          action: latePenaltyAction
+        });
       }
       setIsPunchedIn(true);
       setPunchInTime(now);
@@ -700,6 +702,20 @@ export function Header({
     let lateCalcToAlert: { note: string; lateMins: number; penalty: number; action: string } | null = null;
 
     try {
+      const loggedStaff = staff.find((s: any) => s.id === (currentUser?.id || '') || (s.email && s.email.toLowerCase() === currentUser?.email?.toLowerCase()));
+      const effectiveStartTime = loggedStaff?.officeStartTime || loggedStaff?.office_start_time || (currentUser as any)?.officeStartTime || officeStartTime;
+      const shouldComputeLate = !existingRecord || !existingRecord.status || existingRecord.status === 'Absent' || existingRecord.status === 'Unmarked';
+      const lateCalc = shouldComputeLate
+        ? calculateLatePunchIn(
+            checkInStr,
+            effectiveStartTime,
+            lateBufferMinutes,
+            enableLatePenalty,
+            latePenaltyAction,
+            latePenaltyAmount
+          )
+        : null;
+
       if (existingRecord) {
         const existingPunches = existingRecord.punches || [];
         let updatedActive = false;
@@ -712,53 +728,41 @@ export function Header({
         });
         const newPunches = updatedActive ? updatedPunches : [...updatedPunches, { in: checkInStr, out: '', jobId: selectedJobId, jobStartedAt: now }];
         await updateAttendance(existingRecord.id, {
-          status: existingRecord.status || 'Present',
+          status: lateCalc ? (lateCalc.status || 'Present') : (existingRecord.status || 'Present'),
           check_in: existingRecord.checkIn || existingRecord.check_in || checkInStr,
           punches: newPunches,
-          is_late: existingRecord.isLate || existingRecord.is_late || false,
-          late_minutes: existingRecord.lateMinutes || existingRecord.late_minutes || 0,
-          penalty_amount: existingRecord.penaltyAmount || existingRecord.penalty_amount || 0,
-          warning_note: existingRecord.warningNote || existingRecord.warning_note || '',
+          is_late: lateCalc ? lateCalc.isLate : (existingRecord.isLate || existingRecord.is_late || false),
+          late_minutes: lateCalc ? lateCalc.lateMinutes : (existingRecord.lateMinutes || existingRecord.late_minutes || 0),
+          penalty_amount: lateCalc ? lateCalc.penaltyAmount : (existingRecord.penaltyAmount || existingRecord.penalty_amount || 0),
+          warning_note: lateCalc ? lateCalc.warningNote : (existingRecord.warningNote || existingRecord.warning_note || ''),
           pincode: punchPincode.trim() || undefined,
           is_punch: true
         });
       } else {
-        const loggedStaff = staff.find((s: any) => s.id === (currentUser?.id || '') || (s.email && s.email.toLowerCase() === currentUser?.email?.toLowerCase()));
-        const effectiveStartTime = loggedStaff?.officeStartTime || loggedStaff?.office_start_time || (currentUser as any)?.officeStartTime || officeStartTime;
-
-        const lateCalc = calculateLatePunchIn(
-          checkInStr,
-          effectiveStartTime,
-          lateBufferMinutes,
-          enableLatePenalty,
-          latePenaltyAction,
-          latePenaltyAmount
-        );
-
         await addAttendance({
           staff_id: loggedStaffId,
           staff_name: loggedStaffName,
           date: todayStr,
-          status: lateCalc.status || 'Present',
+          status: lateCalc?.status || 'Present',
           check_in: checkInStr,
           check_out: '',
           punches: [{ in: checkInStr, out: '', jobId: selectedJobId, jobStartedAt: now }],
-          is_late: lateCalc.isLate,
-          late_minutes: lateCalc.lateMinutes,
-          penalty_amount: lateCalc.penaltyAmount,
-          warning_note: lateCalc.warningNote,
+          is_late: lateCalc?.isLate || false,
+          late_minutes: lateCalc?.lateMinutes || 0,
+          penalty_amount: lateCalc?.penaltyAmount || 0,
+          warning_note: lateCalc?.warningNote || '',
           pincode: punchPincode.trim() || undefined,
           is_punch: true
         });
+      }
 
-        if (lateCalc.isLate) {
-          lateCalcToAlert = {
-            note: lateCalc.warningNote,
-            lateMins: lateCalc.lateMinutes,
-            penalty: lateCalc.penaltyAmount,
-            action: latePenaltyAction
-          };
-        }
+      if (lateCalc?.isLate) {
+        lateCalcToAlert = {
+          note: lateCalc.warningNote,
+          lateMins: lateCalc.lateMinutes,
+          penalty: lateCalc.penaltyAmount,
+          action: latePenaltyAction
+        };
       }
     } catch (err: any) {
       const msg = err?.message || 'Unable to punch in due to access restrictions.';

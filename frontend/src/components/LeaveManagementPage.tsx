@@ -433,7 +433,8 @@ export function LeaveManagementPage() {
         ) {
           await updateAttendance(existingRec.id, {
             status: attStatus,
-            ...(attNote ? { warningNote: attNote, warning_note: attNote } : {}),
+            warningNote: attNote || '',
+            warning_note: attNote || '',
           });
         }
       }

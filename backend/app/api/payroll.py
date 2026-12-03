@@ -9,6 +9,7 @@ from app.models.payroll import PayrollRecord
 from app.models.staff import Staff
 from app.schemas.payroll import PayrollCreate, PayrollUpdate, PayrollOut
 from app.api.deps import get_current_user, require_permission, check_any_permission
+from app.api.attendance import sync_auto_absent_records
 
 router = APIRouter(prefix="/payroll", tags=["Payroll"])
 
@@ -60,6 +61,10 @@ async def get_payroll_records(
     db: AsyncSession = Depends(get_db),
     current_user: Staff = Depends(get_current_user)
 ):
+    try:
+        await sync_auto_absent_records(db)
+    except Exception:
+        await db.rollback()
     if await check_any_permission(current_user, ("View Payroll", "Manage Payroll"), db):
         result = await db.execute(select(PayrollRecord))
     else:
