@@ -47,3 +47,60 @@ export function compareJobsByCreatedAsc(a: { createdAt?: string; id?: string }, 
   if (idTsDiff !== 0) return idTsDiff;
   return String(a?.id || '').localeCompare(String(b?.id || ''));
 }
+
+function parseIsoOrUtcMs(raw?: string): number {
+  if (!raw) return 0;
+  const str = String(raw).trim();
+  if (!str) return 0;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
+    const [y, m, day] = str.split('-').map(Number);
+    return new Date(y, m - 1, day).getTime();
+  }
+  const normalized = str.includes('T') && !str.endsWith('Z') && !/[+-]\d{2}:?\d{2}$/.test(str) ? `${str}Z` : str;
+  const ms = new Date(normalized).getTime();
+  return Number.isNaN(ms) ? 0 : ms;
+}
+
+function getInvoiceDayMs(item: any): number {
+  const rawDate = item?.issueDate || item?.date || item?.jobRef?.createdAt || item?.createdAt || item?.created_at;
+  const ms = getJobCreatedMs(rawDate ? String(rawDate).split('T')[0] : '');
+  if (ms > 0) {
+    const d = new Date(ms);
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  }
+  return 0;
+}
+
+function getInvoiceExactMs(item: any): number {
+  if (item?.created_at) {
+    const ms = parseIsoOrUtcMs(item.created_at);
+    if (ms > 0) return ms;
+  }
+  if (item?.createdAt) {
+    const ms = parseIsoOrUtcMs(item.createdAt);
+    if (ms > 0) return ms;
+  }
+  const jobIdTs = getJobIdTimestamp(item?.jobRef?.id || item?.jobId || item?.id);
+  if (jobIdTs > 0) return jobIdTs;
+  return getJobCreatedMs(item?.issueDate || item?.date);
+}
+
+function getInvoiceSeqNum(invoiceNumber?: string): number {
+  if (!invoiceNumber) return 0;
+  const match = String(invoiceNumber).match(/(\d+)$/);
+  return match ? Number(match[1]) || 0 : 0;
+}
+
+/**
+ * Compares two invoices (or uninvoiced draft job entries) chronologically,
+ * breaking same-day ties via exact creation timestamp, job ID timestamp, invoice number, and ID.
+ */
+export function compareInvoicesByCreatedAsc(a: any, b: any): number {
+  const dayDiff = getInvoiceDayMs(a) - getInvoiceDayMs(b);
+  if (dayDiff !== 0) return dayDiff;
+  const exactDiff = getInvoiceExactMs(a) - getInvoiceExactMs(b);
+  if (exactDiff !== 0) return exactDiff;
+  const seqDiff = getInvoiceSeqNum(a?.invoiceNumber || a?.invoice_number) - getInvoiceSeqNum(b?.invoiceNumber || b?.invoice_number);
+  if (seqDiff !== 0) return seqDiff;
+  return String(a?.id || '').localeCompare(String(b?.id || ''));
+}

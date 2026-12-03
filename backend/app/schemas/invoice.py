@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Optional, List, Dict, Any
 from pydantic import BaseModel, ConfigDict
 
@@ -36,4 +37,5 @@ class InvoiceUpdate(BaseModel):
 
 class InvoiceOut(InvoiceBase):
     id: str
+    created_at: Optional[datetime] = None
     model_config = ConfigDict(from_attributes=True)

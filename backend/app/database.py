@@ -252,7 +252,8 @@ async def init_db():
             needed_inv_cols = [
                 ("invoice_type", "VARCHAR(50) DEFAULT 'Tax'"),
                 ("tax_rate", "VARCHAR(10) DEFAULT '18'"),
-                ("is_gst", "BOOLEAN DEFAULT FALSE")
+                ("is_gst", "BOOLEAN DEFAULT FALSE"),
+                ("created_at", "DATETIME DEFAULT CURRENT_TIMESTAMP"),
             ]
             for col_name, col_type in needed_inv_cols:
                 if col_name not in columns:

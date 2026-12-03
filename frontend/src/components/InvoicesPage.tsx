@@ -5,7 +5,7 @@ import { useSettings } from '../context/SettingsContext';
 import { useConfirm } from '../context/ConfirmContext';
 import { useToast } from '../context/ToastContext';
 import { formatDate } from '../utils/dateFormatter';
-import { localDateStr } from '../utils/dateUtils';
+import { localDateStr, compareInvoicesByCreatedAsc } from '../utils/dateUtils';
 import { SearchableSelect, sortSelectOptions } from './SearchableSelect';
 import { InvoicePreviewModal } from './InvoicePreviewModal';
 import { QuickAddClientModal } from './QuickAddClientModal';
@@ -195,6 +195,7 @@ export function InvoicesPage() {
       }
     });
 
+    list.sort((a, b) => compareInvoicesByCreatedAsc(b, a));
     return list;
   }, [invoices, unifiedJobs]);
 
@@ -800,10 +801,10 @@ export function InvoicesPage() {
                     <td className="py-4 px-6 text-right font-bold text-gray-800">
                       {invoice.total.toLocaleString()}
                     </td>
-                    <td className="py-4 px-6 text-gray-600 font-medium">
+                    <td className="py-4 px-6 text-gray-600 font-medium whitespace-nowrap">
                       {invoice.issueDate ? formatDate(invoice.issueDate, dateFormat) : '-'}
                     </td>
-                    <td className="py-4 px-6 text-gray-600 font-medium">
+                    <td className="py-4 px-6 text-gray-600 font-medium whitespace-nowrap">
                       {invoice.dueDate ? formatDate(invoice.dueDate, dateFormat) : '-'}
                     </td>
                     <td className="py-4 px-6 text-center">

@@ -21,7 +21,12 @@ async def get_invoices(
     db: AsyncSession = Depends(get_db),
     _: Staff = Depends(require_permission("View Invoices", "Create/Edit Invoices")),
 ):
-    result = await db.execute(select(Invoice).offset(skip).limit(limit))
+    result = await db.execute(
+        select(Invoice)
+        .order_by(Invoice.date.desc(), Invoice.created_at.desc(), Invoice.id.desc())
+        .offset(skip)
+        .limit(limit)
+    )
     invoices = result.scalars().all()
     return [InvoiceOut.model_validate(inv).model_dump() for inv in invoices]
 

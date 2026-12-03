@@ -1,7 +1,7 @@
 import { createContext, useContext, useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import type { ReactNode } from 'react';
 import { useSettings } from './SettingsContext';
-import { localDateStr, compareJobsByCreatedAsc } from '../utils/dateUtils';
+import { localDateStr, compareJobsByCreatedAsc, compareInvoicesByCreatedAsc } from '../utils/dateUtils';
 import { parseJobStartTimeMs } from '../utils/dateFormatter';
 
 const API_BASE_URL = '/api';
@@ -840,7 +840,10 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const [payroll, setPayroll] = useState<any[]>(() => loadCachedData('cache_payroll', []));
   const [vendors, setVendors] = useState<any[]>(() => loadCachedData('cache_vendors', []));
   const [jobs, setJobs] = useState<any[]>(() => loadCachedData('cache_jobs', []));
-  const [invoices, setInvoices] = useState<any[]>(() => loadCachedData('cache_invoices', []));
+  const [invoices, setInvoices] = useState<any[]>(() => {
+    const cached = loadCachedData('cache_invoices', []);
+    return Array.isArray(cached) ? [...cached].sort((a, b) => compareInvoicesByCreatedAsc(b, a)) : [];
+  });
   const [deletedSundayDates, setDeletedSundayDates] = useState<string[]>(() => loadCachedData('cache_deleted_sundays', []));
   const [holidays, setHolidays] = useState<Holiday[]>(() => {
     const cached = loadCachedData('cache_holidays', []);
@@ -1192,6 +1195,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       }
       if (invoicesRes.status === 'fulfilled' && Array.isArray(invoicesRes.value) && invoicesSyncGuardRef.current === invoicesStartGuard) {
         const normInvoices = invoicesRes.value.map(normalizeInvoice);
+        normInvoices.sort((a: any, b: any) => compareInvoicesByCreatedAsc(b, a));
         setInvoices(normInvoices);
         saveCache('cache_invoices', normInvoices);
       }
