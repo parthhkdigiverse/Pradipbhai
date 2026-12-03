@@ -3,6 +3,7 @@ import { useData } from '../context/DataContext';
 import { useSettings } from '../context/SettingsContext';
 import { useToast } from '../context/ToastContext';
 import { calculateLatePunchIn } from '../utils/attendanceUtils';
+import { formatDate } from '../utils/dateFormatter';
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { localDateStr } from '../utils/dateUtils';
@@ -22,7 +23,7 @@ export function Header({
 }) {
   const toast = useToast();
   const { isPunchedIn, setIsPunchedIn, punchInTime, setPunchInTime, activeJobTracker, setActiveJobTracker, jobs, updateJob, addWorkLog, addAttendance, updateAttendance, attendance, currentUserRole, currentUser, staff, hasPermission, leaveRequests, dailyProgressRecords, addDailyProgress, updateDailyProgress, isPunchInModalOpen, setIsPunchInModalOpen, fieldDuties } = useData();
-  const { officeStartTime, lateBufferMinutes, enableLatePenalty, latePenaltyAction, latePenaltyAmount } = useSettings();
+  const { dateFormat, officeStartTime, lateBufferMinutes, enableLatePenalty, latePenaltyAction, latePenaltyAmount } = useSettings();
   const isAdmin = (currentUserRole || '').toLowerCase() === 'admin';
   const isManager = (currentUserRole || '').toLowerCase() === 'manager';
   const isEmployee = !isAdmin && !isManager;
@@ -156,7 +157,7 @@ export function Header({
           id: notifId,
           title: `🔍 Job Submitted for Review: ${j.title || j.id}`,
           message: `Work completed by team. Needs manager/admin review and approval.`,
-          time: j.dueDate || 'Needs Review',
+          time: j.dueDate ? formatDate(j.dueDate, dateFormat) : 'Needs Review',
           type: 'job',
           unread: !readNotificationIds.includes(notifId)
         });
@@ -192,8 +193,8 @@ export function Header({
           list.push({
             id: leaveId,
             title: `📋 Leave Request: ${l.staffName || 'Staff'}`,
-            message: `${l.type || 'Casual'} Leave from ${l.fromDate} to ${l.toDate} (${l.days} days).`,
-            time: l.appliedOn || 'Pending Review',
+            message: `${l.type || 'Casual'} Leave from ${formatDate(l.fromDate, dateFormat)} to ${formatDate(l.toDate, dateFormat)} (${l.days} days).`,
+            time: l.appliedOn ? formatDate(l.appliedOn, dateFormat) : 'Pending Review',
             type: 'leave',
             unread: !readNotificationIds.includes(leaveId)
           });
@@ -206,8 +207,8 @@ export function Header({
           list.push({
             id: leaveId,
             title: `📋 Leave Application ${l.status}`,
-            message: `${l.type} Leave (${l.fromDate} to ${l.toDate}): Status is ${l.status}.`,
-            time: l.reviewedOn || l.appliedOn || 'Recent',
+            message: `${l.type} Leave (${formatDate(l.fromDate, dateFormat)} to ${formatDate(l.toDate, dateFormat)}): Status is ${l.status}.`,
+            time: (l.reviewedOn ? formatDate(l.reviewedOn, dateFormat) : '') || (l.appliedOn ? formatDate(l.appliedOn, dateFormat) : '') || 'Recent',
             type: 'leave',
             unread: !readNotificationIds.includes(leaveId)
           });
@@ -224,7 +225,7 @@ export function Header({
           list.push({
             id: progId,
             title: `📊 Daily Progress: ${p.employeeName || p.employee_name || 'Staff Member'}`,
-            message: `Submitted progress report for ${p.date}. Pending verification.`,
+            message: `Submitted progress report for ${formatDate(p.date, dateFormat)}. Pending verification.`,
             time: p.submittedAt || p.submitted_at || 'Today',
             type: 'progress',
             unread: !readNotificationIds.includes(progId)
@@ -237,8 +238,8 @@ export function Header({
           list.push({
             id: progId,
             title: `⭐ Daily Report Verified`,
-            message: `Your progress report for ${p.date} was verified by ${p.verifiedBy || p.verified_by || 'Manager'}${p.rating ? ` (Rating: ${p.rating}★)` : ''}.`,
-            time: p.date || 'Recent',
+            message: `Your progress report for ${formatDate(p.date, dateFormat)} was verified by ${p.verifiedBy || p.verified_by || 'Manager'}${p.rating ? ` (Rating: ${p.rating}★)` : ''}.`,
+            time: p.date ? formatDate(p.date, dateFormat) : 'Recent',
             type: 'progress',
             unread: !readNotificationIds.includes(progId)
           });
@@ -247,7 +248,7 @@ export function Header({
     }
 
     return list;
-  }, [jobs, attendance, leaveRequests, dailyProgressRecords, currentUser, isUserAdmin, userStaffName, userStaffId, readNotificationIds]);
+  }, [jobs, attendance, leaveRequests, dailyProgressRecords, currentUser, isUserAdmin, userStaffName, userStaffId, readNotificationIds, dateFormat]);
 
   const unreadCount = computedNotifications.filter(n => n.unread).length;
 

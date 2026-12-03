@@ -1,7 +1,9 @@
 import { useState, useEffect, useMemo } from 'react';
 import { X, FileText, CheckCircle2, Save, ExternalLink, AlertCircle } from 'lucide-react';
 import { useData } from '../context/DataContext';
+import { useSettings } from '../context/SettingsContext';
 import { useToast } from '../context/ToastContext';
+import { formatDate } from '../utils/dateFormatter';
 import { numberToWords } from '../utils/numberToWords';
 
 export function InvoicePreviewModal({ 
@@ -16,6 +18,7 @@ export function InvoicePreviewModal({
   onInvoiceSaved?: (savedInv: any) => void;
 }) {
   const toast = useToast();
+  const { dateFormat } = useSettings();
   const { clients, jobs, invoices, addInvoice } = useData();
   const [currentInvoice, setCurrentInvoice] = useState<any>(invoice);
   const [isSaving, setIsSaving] = useState(false);
@@ -243,9 +246,9 @@ export function InvoicePreviewModal({
             <div className="border-t border-black grid grid-cols-2 divide-x divide-black">
               <div className="p-2 space-y-1">
                 <div className="flex"><span className="w-24">Invoice No.</span><span className="font-bold">: {currentInvoice.invoiceNumber || 'INV-PREVIEW'}</span></div>
-                <div className="flex"><span className="w-24">Invoice Date</span><span className="font-bold">: {currentInvoice.issueDate || new Date().toISOString().split('T')[0]}</span></div>
+                <div className="flex"><span className="w-24">Invoice Date</span><span className="font-bold">: {formatDate(currentInvoice.issueDate || new Date().toISOString().split('T')[0], dateFormat)}</span></div>
                 <div className="flex"><span className="w-24">Terms</span><span className="font-bold">: Due on Receipt</span></div>
-                <div className="flex"><span className="w-24">Due Date</span><span className="font-bold">: {currentInvoice.dueDate || '-'}</span></div>
+                <div className="flex"><span className="w-24">Due Date</span><span className="font-bold">: {currentInvoice.dueDate ? formatDate(currentInvoice.dueDate, dateFormat) : '-'}</span></div>
               </div>
               <div className="p-2">
                 <div className="flex"><span className="w-32">Place Of Supply</span><span className="font-bold">: Gujarat</span></div>

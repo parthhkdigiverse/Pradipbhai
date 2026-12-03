@@ -1,6 +1,8 @@
 import { useState, useMemo } from "react";
 import { useData } from "../context/DataContext";
+import { useSettings } from "../context/SettingsContext";
 import { useToast } from "../context/ToastContext";
+import { formatDate } from "../utils/dateFormatter";
 import { 
   Search, Filter, CheckCircle2, Clock, X, Star, AlertCircle, MessageSquare, Activity, 
   Award, BarChart3, ChevronRight, Calendar, ShieldCheck, FileCheck, UserCheck
@@ -8,6 +10,7 @@ import {
 
 export function DailyProgressPage() {
   const toast = useToast();
+  const { dateFormat } = useSettings();
   const { dailyProgressRecords: records, updateDailyProgress, currentUserRole, currentUser, hasPermission, jobs, staff, workLogs, leaveRequests } = useData();
   const canVerifyRate = hasPermission(currentUserRole, 'Verify & Rate Reports');
   const isAdminOrManager = currentUserRole === 'Admin' || currentUserRole === 'Manager';
@@ -578,7 +581,7 @@ export function DailyProgressPage() {
                   </span>
                 </div>
                 <div className="flex items-center justify-between text-xs font-bold text-gray-500">
-                  <span className="flex items-center gap-1.5"><Clock className="w-3.5 h-3.5" /> {record.date}</span>
+                  <span className="flex items-center gap-1.5"><Clock className="w-3.5 h-3.5" /> {formatDate(record.date, dateFormat)}</span>
                   <span className="text-[10px] text-gray-400">Submitted {record.submittedAt}</span>
                 </div>
               </div>
@@ -1033,7 +1036,7 @@ export function DailyProgressPage() {
                         </div>
                         <div>
                           <div className="font-bold text-gray-900 text-sm">{name}</div>
-                          <div className="text-xs text-gray-500">{record.date} • {record.submittedAt}</div>
+                          <div className="text-xs text-gray-500">{formatDate(record.date, dateFormat)} • {record.submittedAt}</div>
                         </div>
                       </div>
                       <button 

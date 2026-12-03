@@ -801,10 +801,10 @@ export function InvoicesPage() {
                       {invoice.total.toLocaleString()}
                     </td>
                     <td className="py-4 px-6 text-gray-600 font-medium">
-                      {invoice.issueDate}
+                      {invoice.issueDate ? formatDate(invoice.issueDate, dateFormat) : '-'}
                     </td>
                     <td className="py-4 px-6 text-gray-600 font-medium">
-                      {invoice.dueDate}
+                      {invoice.dueDate ? formatDate(invoice.dueDate, dateFormat) : '-'}
                     </td>
                     <td className="py-4 px-6 text-center">
                       {canCreateEditInvoices ? (

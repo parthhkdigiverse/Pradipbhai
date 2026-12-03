@@ -38,6 +38,7 @@ export function SettingsPage() {
   } = useTheme();
 
   const formatOptions: { label: string; value: DateFormat }[] = [
+    { label: 'DD-MM-YYYY (e.g., 31-12-2026)', value: 'DD-MM-YYYY' },
     { label: 'DD/MM/YYYY (e.g., 31/12/2026)', value: 'DD/MM/YYYY' },
     { label: 'MM/DD/YYYY (e.g., 12/31/2026)', value: 'MM/DD/YYYY' },
     { label: 'YYYY-MM-DD (e.g., 2026-12-31)', value: 'YYYY-MM-DD' },

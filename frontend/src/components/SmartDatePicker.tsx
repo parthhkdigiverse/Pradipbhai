@@ -36,7 +36,7 @@ export function getTodayIso(): string {
  * - Single number: '25' -> 25th of current month
  * - Keywords: 'today', 'tomorrow', '+1', '+2', '+3', '+7', '+1w'
  */
-export function parseSmartDate(rawInput: string, dateFormatSetting: string = 'DD/MM/YYYY'): { iso: string; display: string; isPast: boolean } | null {
+export function parseSmartDate(rawInput: string, dateFormatSetting: string = 'DD-MM-YYYY'): { iso: string; display: string; isPast: boolean } | null {
   const text = rawInput.trim().toLowerCase();
   if (!text) return null;
 
@@ -310,7 +310,7 @@ export function SmartDatePicker({
     setInputText(formatDate(iso, dateFormat));
   };
 
-  const defaultPlaceholder = dateFormat === 'MM/DD/YYYY' ? 'MM/DD (Year auto-fills)' : 'DD/MM (Year auto-fills)';
+  const defaultPlaceholder = dateFormat === 'MM/DD/YYYY' ? 'MM/DD (Year auto-fills)' : (dateFormat === 'DD/MM/YYYY' ? 'DD/MM (Year auto-fills)' : 'DD-MM (Year auto-fills)');
   const hasError = isCurrentValueInPast || Boolean(pastDateError) || Boolean(errorMessage);
 
   return (

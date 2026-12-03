@@ -1,7 +1,7 @@
 import { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
 import type { ReactNode } from 'react';
 
-export type DateFormat = 'DD/MM/YYYY' | 'MM/DD/YYYY' | 'YYYY-MM-DD' | 'MMM DD, YYYY';
+export type DateFormat = 'DD-MM-YYYY' | 'DD/MM/YYYY' | 'MM/DD/YYYY' | 'YYYY-MM-DD' | 'MMM DD, YYYY';
 export type TimeFormat = '12h' | '24h';
 export type PenaltyAction = 'warning' | 'deduction' | 'half_day';
 
@@ -45,7 +45,7 @@ interface SettingsContextType extends SettingsState {
 }
 
 const DEFAULT_SETTINGS: SettingsState = {
-  dateFormat: 'DD/MM/YYYY',
+  dateFormat: 'DD-MM-YYYY',
   timeFormat: '12h',
   overtimeAlerts: true,
   overtimeHoursLimit: 40,

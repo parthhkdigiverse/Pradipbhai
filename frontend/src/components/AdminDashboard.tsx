@@ -1,6 +1,8 @@
 import { useMemo } from 'react';
 import { useData, isDesigningJob, isPrintingJob, unifyDesPrintJobs } from '../context/DataContext';
+import { useSettings } from '../context/SettingsContext';
 import { compareJobsByCreatedAsc } from '../utils/dateUtils';
+import { formatDate } from '../utils/dateFormatter';
 import { 
   Briefcase, 
   Clock, 
@@ -54,6 +56,7 @@ function DetailedMetricCard({ title, value, icon: Icon, colorClass, bgClass, sub
 }
 
 export function AdminDashboard({ setCurrentPage }: { setCurrentPage: (page: string) => void }) {
+  const { dateFormat } = useSettings();
   const { clients, jobs, invoices, leads, workLogs, setActiveFilterIntent, currentUserRole } = useData();
 
   const isEmployee = currentUserRole === 'Employee' || (!['Admin', 'Manager'].includes(currentUserRole || ''));
@@ -236,8 +239,7 @@ export function AdminDashboard({ setCurrentPage }: { setCurrentPage: (page: stri
   const getClientName = (id: string) => clients.find(c => c.id === id)?.company || 'Unknown Client';
   const formatSafeDate = (raw?: string, fallback = '—') => {
     if (!raw) return fallback;
-    const d = new Date(raw);
-    return isNaN(d.getTime()) ? fallback : d.toLocaleDateString();
+    return formatDate(raw, dateFormat) || fallback;
   };
 
   // -------------------------------------------------------------

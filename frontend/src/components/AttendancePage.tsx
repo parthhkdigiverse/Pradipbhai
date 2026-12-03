@@ -1,9 +1,12 @@
 import { useState, useMemo, useRef } from 'react';
 import { Calendar, Search, CheckCircle, Check, X, User, Clock, History, AlertTriangle, Edit2, Plus, Trash2 } from 'lucide-react';
 import { useData } from '../context/DataContext';
+import { useSettings } from '../context/SettingsContext';
+import { formatDate } from '../utils/dateFormatter';
 import { SearchableSelect } from './SearchableSelect';
 
 export function AttendancePage() {
+  const { dateFormat } = useSettings();
   const { staff, attendance, updateAttendance, addAttendance, currentUserRole, currentUser, holidays, hasPermission } = useData();
   const canManageAttendance =
     currentUserRole === 'Admin' ||
@@ -878,7 +881,7 @@ export function AttendancePage() {
 
                       return (
                         <tr key={rec.id} className="hover:bg-white/60 transition-colors">
-                          <td className="py-4 px-6 font-bold text-gray-800">{rec.date}</td>
+                          <td className="py-4 px-6 font-bold text-gray-800">{formatDate(rec.date, dateFormat)}</td>
                           <td className="py-4 px-6 font-medium text-gray-500">{dayName}</td>
                           <td className="py-4 px-6 text-center font-semibold text-gray-700">{checkInVal || '--:--'}</td>
                           <td className="py-4 px-6 text-center font-semibold text-gray-700">{checkOutVal || '--:--'}</td>
@@ -992,7 +995,7 @@ export function AttendancePage() {
 
                       return (
                         <tr key={rec.id} className="hover:bg-white/60 transition-colors">
-                          <td className="py-4 px-6 font-bold text-gray-800">{rec.date}</td>
+                          <td className="py-4 px-6 font-bold text-gray-800">{formatDate(rec.date, dateFormat)}</td>
                           <td className="py-4 px-6 font-bold text-gray-800">{rec.staffName}</td>
                           <td className="py-4 px-6">
                             <span className="font-semibold text-gray-600 bg-gray-100/50 px-2 py-0.5 rounded text-[11px]">{rec.staffRole}</span>

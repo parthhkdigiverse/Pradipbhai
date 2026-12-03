@@ -4,7 +4,9 @@ import {
   ChevronDown, User, AlertCircle, Sliders, RotateCcw, AlertTriangle, Lock
 } from 'lucide-react';
 import { useData } from '../context/DataContext';
+import { useSettings } from '../context/SettingsContext';
 import { useToast } from '../context/ToastContext';
+import { formatDate } from '../utils/dateFormatter';
 import type { LeaveRequest, LeaveBalance } from '../context/DataContext';
 import {
   getFYStartYear,
@@ -68,6 +70,7 @@ const emptyForm = () => ({
 
 export function LeaveManagementPage() {
   const toast = useToast();
+  const { dateFormat } = useSettings();
   const {
     staff,
     leaveRequests,
@@ -676,8 +679,8 @@ export function LeaveManagementPage() {
                               )}
                             </div>
                           </td>
-                          <td className="py-4 px-6 font-semibold text-gray-700">{req.fromDate}</td>
-                          <td className="py-4 px-6 font-semibold text-gray-700">{req.toDate}</td>
+                          <td className="py-4 px-6 font-semibold text-gray-700">{formatDate(req.fromDate, dateFormat)}</td>
+                          <td className="py-4 px-6 font-semibold text-gray-700">{formatDate(req.toDate, dateFormat)}</td>
                           <td className="py-4 px-6 text-center font-black text-gray-800">{getLeaveDays(req)}</td>
                           <td className="py-4 px-6 text-gray-500 max-w-[200px] truncate cursor-help" title={req.reason}>{req.reason}</td>
                           <td className="py-4 px-6 text-center">
@@ -782,7 +785,7 @@ export function LeaveManagementPage() {
                               </div>
                               <div>
                                 <p className="font-bold text-gray-800 text-xs">{req.staffName}</p>
-                                <p className="text-[10px] text-gray-400">{req.appliedOn}</p>
+                                <p className="text-[10px] text-gray-400">{formatDate(req.appliedOn, dateFormat)}</p>
                               </div>
                             </div>
                           </td>
@@ -797,7 +800,7 @@ export function LeaveManagementPage() {
                             </div>
                           </td>
                           <td className="py-4 px-6 font-semibold text-gray-600">
-                            {req.fromDate === req.toDate ? req.fromDate : `${req.fromDate} → ${req.toDate}`}
+                            {req.fromDate === req.toDate ? formatDate(req.fromDate, dateFormat) : `${formatDate(req.fromDate, dateFormat)} → ${formatDate(req.toDate, dateFormat)}`}
                           </td>
                           <td className="py-4 px-6 text-center font-black text-gray-800">{getLeaveDays(req)}</td>
                           <td className="py-4 px-6 text-gray-500 max-w-[200px] truncate cursor-help" title={req.reason}>{req.reason}</td>

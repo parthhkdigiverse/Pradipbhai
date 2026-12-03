@@ -2132,7 +2132,7 @@ export function JobsPage() {
                             )}
                           </span>
                         )}
-                        <span className="text-[10px] text-gray-500">{job.createdAt}</span>
+                        <span className="text-[10px] text-gray-500">{formatDate(job.createdAt, dateFormat)}</span>
                       </div>
                     </td>
                     <td className="py-4 px-6">

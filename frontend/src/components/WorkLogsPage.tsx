@@ -1,9 +1,10 @@
 import { useState, useEffect, useMemo } from 'react';
 import { useData } from '../context/DataContext';
+import { useSettings } from '../context/SettingsContext';
 import { Calendar, Clock, Briefcase, User, Filter, X, RefreshCw, ChevronRight } from 'lucide-react';
 import { Pagination } from './Pagination';
 import { localDateStr } from '../utils/dateUtils';
-import { parseJobStartTimeMs } from '../utils/dateFormatter';
+import { formatDate, parseJobStartTimeMs } from '../utils/dateFormatter';
 
 function parseTimeOnDateMs(dateStr: string, timeStr?: string): number {
   if (!dateStr || !timeStr) return Date.now();
@@ -29,6 +30,7 @@ function toTimestampMs(dateStr: string, val: any): number {
 }
 
 export function WorkLogsPage() {
+  const { dateFormat } = useSettings();
   const {
     workLogs,
     attendance,
@@ -516,7 +518,7 @@ export function WorkLogsPage() {
                       <td className="py-4 px-6 text-gray-800 font-medium whitespace-nowrap">
                         <div className="flex items-center gap-2">
                           <Calendar className="w-4 h-4 text-gray-400" />
-                          {group.date}
+                          {formatDate(group.date, dateFormat)}
                         </div>
                       </td>
                       <td className="py-4 px-6 font-bold text-gray-800">
@@ -621,7 +623,7 @@ export function WorkLogsPage() {
                     )}
                   </div>
                   <p className="text-xs text-gray-500 font-medium">
-                    {selectedGroup.date} • {selectedGroup.sessions.length} {selectedGroup.sessions.length === 1 ? 'session' : 'sessions'} • Total{' '}
+                    {formatDate(selectedGroup.date, dateFormat)} • {selectedGroup.sessions.length} {selectedGroup.sessions.length === 1 ? 'session' : 'sessions'} • Total{' '}
                     <span className="font-mono font-bold text-gray-700">
                       {formatTime(
                         selectedGroup.sessions.reduce((sum: number, s: any) => sum + getLogDurationSec(s), 0)

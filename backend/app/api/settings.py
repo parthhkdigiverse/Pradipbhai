@@ -16,7 +16,7 @@ CACHE_KEY_SETTINGS = "cache:settings:default"
 
 
 class SystemSettingsUpdate(BaseModel):
-    dateFormat: Optional[Literal["DD/MM/YYYY", "MM/DD/YYYY", "YYYY-MM-DD", "MMM DD, YYYY"]] = None
+    dateFormat: Optional[Literal["DD-MM-YYYY", "DD/MM/YYYY", "MM/DD/YYYY", "YYYY-MM-DD", "MMM DD, YYYY"]] = None
     timeFormat: Optional[Literal["12h", "24h"]] = None
     overtimeAlerts: Optional[bool] = None
     overtimeHoursLimit: Optional[int] = Field(default=None, ge=1, le=168)
@@ -45,7 +45,7 @@ async def get_system_settings(db: AsyncSession = Depends(get_db)):
     if not setting:
         data = SystemSetting(id="default").to_dict()
         data.update({
-            "dateFormat": "DD/MM/YYYY",
+            "dateFormat": "DD-MM-YYYY",
             "timeFormat": "12h",
             "overtimeAlerts": True,
             "overtimeHoursLimit": 40,

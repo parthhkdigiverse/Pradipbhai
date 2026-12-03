@@ -6,7 +6,7 @@ class SystemSetting(Base):
     __tablename__ = "system_settings"
 
     id = Column(String(50), primary_key=True, default="default")
-    date_format = Column(String(30), default="DD/MM/YYYY")
+    date_format = Column(String(30), default="DD-MM-YYYY")
     time_format = Column(String(10), default="12h")
     overtime_alerts = Column(Boolean, default=True)
     overtime_hours_limit = Column(Integer, default=40)
@@ -26,7 +26,7 @@ class SystemSetting(Base):
     def to_dict(self) -> dict:
         return {
             "id": self.id,
-            "dateFormat": self.date_format or "DD/MM/YYYY",
+            "dateFormat": self.date_format or "DD-MM-YYYY",
             "timeFormat": self.time_format or "12h",
             "overtimeAlerts": bool(self.overtime_alerts),
             "overtimeHoursLimit": int(self.overtime_hours_limit or 40),

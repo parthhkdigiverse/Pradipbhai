@@ -1,8 +1,10 @@
 import { useState, useMemo } from 'react';
 import { Plus, Search, Edit, X, UserCheck, IndianRupee, Mail, Phone, Calendar, Eye, EyeOff, Trash2, Shield, Sparkles, RotateCcw, Clock, AlertCircle } from 'lucide-react';
 import { useData, DEFAULT_PERMISSIONS } from '../context/DataContext';
+import { useSettings } from '../context/SettingsContext';
 import { useConfirm } from '../context/ConfirmContext';
 import { useToast } from '../context/ToastContext';
+import { formatDate } from '../utils/dateFormatter';
 import { SearchableSelect } from './SearchableSelect';
 
 const ROLES = ['Admin', 'Manager', 'Employee'];
@@ -34,6 +36,7 @@ const SYSTEM_PERMISSIONS_MODULES = [
 export function StaffPage() {
   const { confirm } = useConfirm();
   const toast = useToast();
+  const { dateFormat } = useSettings();
   const { staff, addStaff, updateStaff, deleteStaff, currentUserRole, hasPermission, rolePermissions } = useData();
   const isAdmin = currentUserRole === 'Admin';
   const canCreateEditStaff = hasPermission(currentUserRole, 'Create/Edit Staff');
@@ -404,7 +407,7 @@ export function StaffPage() {
                       </div>
                     </td>
                     <td className="py-4 px-6 text-gray-600 font-medium">
-                      <span className="flex items-center gap-1.5"><Calendar className="w-3.5 h-3.5" /> {emp.joinDate}</span>
+                      <span className="flex items-center gap-1.5"><Calendar className="w-3.5 h-3.5" /> {emp.joinDate ? formatDate(emp.joinDate, dateFormat) : '-'}</span>
                     </td>
                     <td className="py-4 px-6">
                       <span className="font-bold text-emerald-700 flex items-center">

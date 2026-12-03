@@ -23,6 +23,8 @@ export function formatDate(dateString: string, format: DateFormat): string {
     const year = date.getFullYear();
     
     switch (format) {
+      case 'DD-MM-YYYY':
+        return `${day}-${month}-${year}`;
       case 'DD/MM/YYYY':
         return `${day}/${month}/${year}`;
       case 'MM/DD/YYYY':
@@ -32,7 +34,7 @@ export function formatDate(dateString: string, format: DateFormat): string {
       case 'MMM DD, YYYY':
         return date.toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' });
       default:
-        return `${day}/${month}/${year}`;
+        return `${day}-${month}-${year}`;
     }
   } catch (e) {
     return dateString;

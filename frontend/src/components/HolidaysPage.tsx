@@ -1,7 +1,9 @@
 import { useState, useMemo } from 'react';
 import { CalendarDays, Plus, Trash2, X, Flag, Building2, MapPin, Sun, RotateCcw, Calendar } from 'lucide-react';
 import { useData } from '../context/DataContext';
+import { useSettings } from '../context/SettingsContext';
 import type { Holiday } from '../context/DataContext';
+import { formatDate } from '../utils/dateFormatter';
 import { ConfirmModal } from './ConfirmModal';
 
 const TYPE_CONFIG: Record<Holiday['type'], { label: string; bg: string; text: string; iconName: string }> = {
@@ -24,6 +26,7 @@ function TypeIcon({ type }: { type: Holiday['type'] }) {
 const emptyForm = () => ({ date: '', name: '', type: 'National' as Holiday['type'] });
 
 export function HolidaysPage() {
+  const { dateFormat } = useSettings();
   const { 
     holidays, 
     addHoliday, 
@@ -304,7 +307,7 @@ export function HolidaysPage() {
                             </span>
                           )}
                         </div>
-                        <p className="text-xs text-gray-400 mt-0.5">{holiday.date}</p>
+                        <p className="text-xs text-gray-400 mt-0.5">{formatDate(holiday.date, dateFormat)}</p>
                       </div>
                       <span className={`flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold ${isSun ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : `${cfg.bg} ${cfg.text}`} mr-4`}>
                         {isSun ? <Sun className="w-3 h-3 text-emerald-600" /> : <TypeIcon type={holiday.type} />}
@@ -405,7 +408,7 @@ export function HolidaysPage() {
         title={deleteTarget && isSundayHoliday(deleteTarget) ? "Remove Sunday From Holidays" : "Delete Holiday"}
         message={
           deleteTarget && isSundayHoliday(deleteTarget)
-            ? `Are you sure you want to remove Sunday (${deleteTarget.date}) from company holidays? This Sunday will become a standard working day for attendance and payroll.`
+            ? `Are you sure you want to remove Sunday (${formatDate(deleteTarget.date, dateFormat)}) from company holidays? This Sunday will become a standard working day for attendance and payroll.`
             : "Are you sure you want to delete this holiday record? This action cannot be undone."
         }
         confirmText={deleteTarget && isSundayHoliday(deleteTarget) ? "Make Working Day" : "Delete Holiday"}
