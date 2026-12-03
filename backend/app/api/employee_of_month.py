@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update
 from app.database import get_db
+from app.db_utils import commit_with_handling, run_with_db_retry
 from app.models.employee_of_month import EmployeeEvaluation
 from app.models.staff import Staff
 from app.schemas.employee_of_month import (
@@ -44,53 +45,52 @@ async def create_or_upsert_evaluation(
     db: AsyncSession = Depends(get_db),
     _current_user: Staff = Depends(require_permission("Evaluate Employee of the Month"))
 ):
-    # Check if an evaluation already exists for this employee in this month
-    existing_res = await db.execute(
-        select(EmployeeEvaluation).where(
-            EmployeeEvaluation.employee_id == eval_in.employee_id,
-            EmployeeEvaluation.month == eval_in.month
-        )
-    )
-    existing = existing_res.scalar_one_or_none()
-
     percentage = 0.0
     if eval_in.max_score and eval_in.max_score > 0:
         percentage = round(((eval_in.total_score or 0.0) / eval_in.max_score) * 100, 1)
-
-    if existing:
-        # Update existing
-        for field, val in eval_in.model_dump(exclude_unset=True, exclude={"id"}).items():
-            setattr(existing, field, val)
-        existing.percentage = percentage
-        await db.commit()
-        await db.refresh(existing)
-        await invalidate_cache("cache:employee_of_month")
-        return existing
-
-    # Create new
     eval_id = eval_in.id or f"eom-{uuid.uuid4().hex[:10]}"
-    new_eval = EmployeeEvaluation(
-        id=eval_id,
-        employee_id=eval_in.employee_id,
-        employee_name=eval_in.employee_name,
-        employee_role=eval_in.employee_role,
-        month=eval_in.month,
-        year=eval_in.year or 2026,
-        criteria_scores=eval_in.criteria_scores or {},
-        total_score=eval_in.total_score or 0.0,
-        max_score=eval_in.max_score or 100.0,
-        percentage=percentage,
-        is_winner=eval_in.is_winner or False,
-        badge=eval_in.badge,
-        manager_remarks=eval_in.manager_remarks,
-        evaluated_by=eval_in.evaluated_by,
-        evaluated_by_role=eval_in.evaluated_by_role
-    )
-    db.add(new_eval)
-    await db.commit()
-    await db.refresh(new_eval)
+
+    async def _upsert(session: AsyncSession) -> dict:
+        existing_res = await session.execute(
+            select(EmployeeEvaluation).where(
+                EmployeeEvaluation.employee_id == eval_in.employee_id,
+                EmployeeEvaluation.month == eval_in.month
+            )
+        )
+        existing = existing_res.scalar_one_or_none()
+        if existing:
+            for field, val in eval_in.model_dump(exclude_unset=True, exclude={"id"}).items():
+                setattr(existing, field, val)
+            existing.percentage = percentage
+            await session.commit()
+            await session.refresh(existing)
+            return EmployeeEvaluationOut.model_validate(existing).model_dump()
+
+        new_eval = EmployeeEvaluation(
+            id=eval_id,
+            employee_id=eval_in.employee_id,
+            employee_name=eval_in.employee_name,
+            employee_role=eval_in.employee_role,
+            month=eval_in.month,
+            year=eval_in.year or 2026,
+            criteria_scores=eval_in.criteria_scores or {},
+            total_score=eval_in.total_score or 0.0,
+            max_score=eval_in.max_score or 100.0,
+            percentage=percentage,
+            is_winner=eval_in.is_winner or False,
+            badge=eval_in.badge,
+            manager_remarks=eval_in.manager_remarks,
+            evaluated_by=eval_in.evaluated_by,
+            evaluated_by_role=eval_in.evaluated_by_role
+        )
+        session.add(new_eval)
+        await session.commit()
+        await session.refresh(new_eval)
+        return EmployeeEvaluationOut.model_validate(new_eval).model_dump()
+
+    saved = await run_with_db_retry(db, _upsert, entity="evaluation")
     await invalidate_cache("cache:employee_of_month")
-    return new_eval
+    return saved
 
 @router.put("/{eval_id}", response_model=EmployeeEvaluationOut)
 async def update_evaluation(
@@ -110,8 +110,7 @@ async def update_evaluation(
     if eval_obj.max_score and eval_obj.max_score > 0:
         eval_obj.percentage = round(((eval_obj.total_score or 0.0) / eval_obj.max_score) * 100, 1)
 
-    await db.commit()
-    await db.refresh(eval_obj)
+    await commit_with_handling(db, entity="evaluation", refresh_obj=eval_obj)
     await invalidate_cache("cache:employee_of_month")
     return eval_obj
 
@@ -137,8 +136,7 @@ async def crown_winner(
     if not target.badge:
         target.badge = "Employee of the Month"
 
-    await db.commit()
-    await db.refresh(target)
+    await commit_with_handling(db, entity="evaluation", refresh_obj=target)
     await invalidate_cache("cache:employee_of_month")
     return target
 
@@ -154,6 +152,6 @@ async def delete_evaluation(
         raise HTTPException(status_code=404, detail="Evaluation record not found")
 
     await db.delete(eval_obj)
-    await db.commit()
+    await commit_with_handling(db, entity="evaluation", conflict_status=409)
     await invalidate_cache("cache:employee_of_month")
     return {"status": "success", "message": "Evaluation record deleted"}

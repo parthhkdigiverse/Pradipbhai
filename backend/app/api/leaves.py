@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from app.database import get_db
+from app.db_utils import commit_with_handling, run_with_db_retry
 from app.models.leave import LeaveRequest, LeaveBalance
 from app.models.attendance import Attendance
 from app.models.staff import Staff
@@ -190,27 +191,31 @@ async def create_leave_request(
                 )
 
     req_id = req_in.id or f"leave-{uuid.uuid4().hex[:8]}"
-    leave_req = LeaveRequest(
-        id=req_id,
-        staff_id=effective_staff_id,
-        staff_name=effective_staff_name,
-        type=req_type,
-        from_date=req_in.from_date,
-        to_date=req_in.to_date,
-        days=req_in.days or 1.0,
-        is_half_day=req_in.is_half_day,
-        half_day_session=req_in.half_day_session,
-        reason=req_in.reason,
-        status=effective_status,
-        applied_on=req_in.applied_on,
-        reviewed_by=req_in.reviewed_by if can_approve else None,
-        review_note=req_in.review_note if can_approve else None,
-        reviewed_on=req_in.reviewed_on if can_approve else None,
-    )
-    db.add(leave_req)
-    await db.commit()
-    await db.refresh(leave_req)
-    return leave_req
+
+    async def _insert(session: AsyncSession) -> dict:
+        leave_req = LeaveRequest(
+            id=req_id,
+            staff_id=effective_staff_id,
+            staff_name=effective_staff_name,
+            type=req_type,
+            from_date=req_in.from_date,
+            to_date=req_in.to_date,
+            days=req_in.days or 1.0,
+            is_half_day=req_in.is_half_day,
+            half_day_session=req_in.half_day_session,
+            reason=req_in.reason,
+            status=effective_status,
+            applied_on=req_in.applied_on,
+            reviewed_by=req_in.reviewed_by if can_approve else None,
+            review_note=req_in.review_note if can_approve else None,
+            reviewed_on=req_in.reviewed_on if can_approve else None,
+        )
+        session.add(leave_req)
+        await session.commit()
+        await session.refresh(leave_req)
+        return LeaveRequestOut.model_validate(leave_req).model_dump()
+
+    return await run_with_db_retry(db, _insert, entity="leave request")
 
 
 @router.put("/requests/{req_id}", response_model=LeaveRequestOut)
@@ -237,8 +242,7 @@ async def update_leave_request(
     if prev_status == "Approved" and leave_req.status in ("Rejected", "Pending"):
         att_cleaned = await _cleanup_leave_attendance(db, leave_req.staff_id, leave_req.from_date, leave_req.to_date)
 
-    await db.commit()
-    await db.refresh(leave_req)
+    await commit_with_handling(db, entity="leave request", refresh_obj=leave_req)
     if att_cleaned:
         await invalidate_cache(CACHE_KEY_ATT)
     return leave_req
@@ -265,7 +269,7 @@ async def delete_leave_request(
         att_cleaned = await _cleanup_leave_attendance(db, leave_req.staff_id, leave_req.from_date, leave_req.to_date)
 
     await db.delete(leave_req)
-    await db.commit()
+    await commit_with_handling(db, entity="leave request", conflict_status=409)
     if att_cleaned:
         await invalidate_cache(CACHE_KEY_ATT)
 
@@ -309,8 +313,7 @@ async def upsert_leave_balance(
             bal.sick = max(0, bal_in.sick)
         if bal_in.earned is not None:
             bal.earned = max(0, bal_in.earned)
-    await db.commit()
-    await db.refresh(bal)
+    await commit_with_handling(db, entity="leave balance", refresh_obj=bal)
     return bal
 
 
@@ -333,6 +336,6 @@ async def reset_leave_balances(
         else:
             db.add(LeaveBalance(staff_id=sid, casual=0, sick=3, earned=12))
 
-    await db.commit()
+    await commit_with_handling(db, entity="leave balances")
     refreshed = await db.execute(select(LeaveBalance))
     return refreshed.scalars().all()

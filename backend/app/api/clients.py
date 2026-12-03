@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, or_
 from app.database import get_db
+from app.db_utils import commit_with_handling, run_with_db_retry
 from app.models.client import Client
 from app.models.staff import Staff
 from app.schemas.client import ClientCreate, ClientUpdate, ClientOut
@@ -92,27 +93,56 @@ async def get_clients_paginated(
     await set_cache(cache_key, payload, expire_seconds=300)
     return payload
 
+def _prepare_client_data(client_in: ClientCreate) -> tuple[str, Dict[str, Any]]:
+    raw_id = (client_in.id or "").strip()
+    client_id = raw_id if raw_id and len(raw_id) <= 50 else f"client-{uuid.uuid4().hex[:8]}"
+    client_data = client_in.model_dump(exclude={"id"})
+    if not client_data.get("name"):
+        client_data["name"] = client_data.get("company") or client_data.get("contact") or "Unknown"
+    if not client_data.get("company"):
+        client_data["company"] = client_data.get("name") or client_data.get("contact") or "Unknown"
+    if not client_data.get("status"):
+        client_data["status"] = "Onboarding"
+    if not client_data.get("trafficLight"):
+        client_data["trafficLight"] = "Green"
+    if not client_data.get("billingType"):
+        client_data["billingType"] = "Monthly Billing"
+    if client_data.get("advanceRequired") is None:
+        client_data["advanceRequired"] = 0
+    if client_data.get("workStartAllowed") is None:
+        client_data["workStartAllowed"] = True
+    if client_data.get("deliveryAllowed") is None:
+        client_data["deliveryAllowed"] = True
+    return client_id, client_data
+
+
+async def _insert_client(session: AsyncSession, client_id: str, client_data: Dict[str, Any]) -> Dict[str, Any]:
+    existing = await session.execute(select(Client.id).where(Client.id == client_id))
+    if existing.scalar_one_or_none():
+        raise HTTPException(status_code=409, detail="A client with this ID already exists.")
+    client = Client(id=client_id, **client_data)
+    session.add(client)
+    await session.commit()
+    await session.refresh(client)
+    return ClientOut.model_validate(client).model_dump()
+
+
 @router.post("", response_model=ClientOut, status_code=status.HTTP_201_CREATED)
 async def create_client(
     client_in: ClientCreate,
     db: AsyncSession = Depends(get_db),
     _: Staff = Depends(require_permission("Create/Edit Clients")),
 ):
-    client_id = client_in.id or f"client-{uuid.uuid4().hex[:8]}"
-    client_data = client_in.model_dump(exclude={"id"})
-    if not client_data.get("name"):
-        client_data["name"] = client_data.get("company") or client_data.get("contact") or "Unknown"
-    if not client_data.get("company"):
-        client_data["company"] = client_data.get("name") or client_data.get("contact") or "Unknown"
-    client = Client(
-        id=client_id,
-        **client_data
+    client_id, client_data = _prepare_client_data(client_in)
+    created = await run_with_db_retry(
+        db,
+        lambda session: _insert_client(session, client_id, client_data),
+        entity="client",
+        conflict_detail="Could not save client due to invalid or conflicting data.",
     )
-    db.add(client)
-    await db.commit()
-    await db.refresh(client)
     await invalidate_cache(CACHE_KEY)
-    return client
+    return created
+
 
 @router.put("/{client_id}", response_model=ClientOut)
 async def update_client(
@@ -125,14 +155,21 @@ async def update_client(
     client = result.scalar_one_or_none()
     if not client:
         raise HTTPException(status_code=404, detail="Client not found")
-    
+
     for field, val in client_in.model_dump(exclude_unset=True).items():
+        if field == "status" and not (val or "").strip():
+            continue
         setattr(client, field, val)
-        
-    await db.commit()
-    await db.refresh(client)
+
+    await commit_with_handling(
+        db,
+        entity="client",
+        refresh_obj=client,
+        conflict_detail="Could not update client due to invalid or conflicting data.",
+    )
     await invalidate_cache(CACHE_KEY)
     return client
+
 
 @router.delete("/{client_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_client(
@@ -145,5 +182,10 @@ async def delete_client(
     if not client:
         raise HTTPException(status_code=404, detail="Client not found")
     await db.delete(client)
-    await db.commit()
+    await commit_with_handling(
+        db,
+        entity="client",
+        conflict_detail="Cannot delete client because related records still reference it.",
+        conflict_status=409,
+    )
     await invalidate_cache(CACHE_KEY)

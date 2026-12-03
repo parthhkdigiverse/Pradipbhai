@@ -123,7 +123,11 @@ async def login(req: LoginRequest, request: Request, db: AsyncSession = Depends(
     if needs_rehash:
         staff_member.password = hash_password(req.password)
         staff_member.encrypted_password = encrypt_password_for_admin(req.password)
-        await db.commit()
+        try:
+            await db.commit()
+        except Exception as exc:
+            await db.rollback()
+            logging.getLogger(__name__).warning("Deferred password rehash commit for %s: %s", staff_member.id, exc)
 
     # Login remains accessible from anywhere (e.g. applying for leave from home);
     # IP, time window, and geo PIN code restrictions are enforced on Punch In/Out in attendance.py.

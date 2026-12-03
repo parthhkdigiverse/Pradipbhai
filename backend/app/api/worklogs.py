@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from app.database import get_db
+from app.db_utils import commit_with_handling, run_with_db_retry
 from app.models.staff import Staff
 from app.models.worklog import WorkLog
 from app.schemas.worklog import WorkLogCreate, WorkLogUpdate, WorkLogOut
@@ -70,23 +71,27 @@ async def create_worklog(
                     return existing
 
     log_id = log_in.id or f"wlog-{uuid.uuid4().hex[:8]}"
-    wlog = WorkLog(
-        id=log_id,
-        staff_id=staff_id,
-        staff_name=staff_name,
-        job_id=log_in.job_id,
-        job_title=log_in.job_title,
-        date=log_in.date,
-        hours=log_in.hours or 0.0,
-        start_time=log_in.start_time,
-        end_time=log_in.end_time,
-        duration=log_in.duration,
-        description=log_in.description
-    )
-    db.add(wlog)
-    await db.commit()
-    await db.refresh(wlog)
-    return wlog
+
+    async def _insert(session: AsyncSession) -> dict:
+        wlog = WorkLog(
+            id=log_id,
+            staff_id=staff_id,
+            staff_name=staff_name,
+            job_id=log_in.job_id,
+            job_title=log_in.job_title,
+            date=log_in.date,
+            hours=log_in.hours or 0.0,
+            start_time=log_in.start_time,
+            end_time=log_in.end_time,
+            duration=log_in.duration,
+            description=log_in.description,
+        )
+        session.add(wlog)
+        await session.commit()
+        await session.refresh(wlog)
+        return WorkLogOut.model_validate(wlog).model_dump()
+
+    return await run_with_db_retry(db, _insert, entity="work log")
 
 @router.put("/{log_id}", response_model=WorkLogOut)
 async def update_worklog(
@@ -105,8 +110,7 @@ async def update_worklog(
     for field, val in log_in.model_dump(exclude_unset=True).items():
         setattr(wlog, field, val)
         
-    await db.commit()
-    await db.refresh(wlog)
+    await commit_with_handling(db, entity="work log", refresh_obj=wlog)
     return wlog
 
 @router.delete("/{log_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -122,4 +126,4 @@ async def delete_worklog(
     if not wlog:
         raise HTTPException(status_code=404, detail="Work log entry not found")
     await db.delete(wlog)
-    await db.commit()
+    await commit_with_handling(db, entity="work log", conflict_status=409)

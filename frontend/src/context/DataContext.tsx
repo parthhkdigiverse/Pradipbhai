@@ -894,8 +894,20 @@ export function DataProvider({ children }: { children: ReactNode }) {
         localStorage.removeItem('isAuthenticated');
         window.dispatchEvent(new Event('auth_expired'));
       }
-      const errBody = await res.json().catch(() => ({}));
-      const msg = errBody?.detail || `HTTP ${res.status}`;
+      const rawText = await res.text().catch(() => '');
+      let errBody: any = {};
+      if (rawText) {
+        try {
+          errBody = JSON.parse(rawText);
+        } catch {
+          errBody = {};
+        }
+      }
+      const detail = errBody?.detail;
+      const detailMsg = Array.isArray(detail)
+        ? detail.map((d: any) => (typeof d === 'string' ? d : d?.msg || '')).filter(Boolean).join(', ')
+        : (typeof detail === 'string' ? detail : '');
+      const msg = detailMsg || (res.status >= 500 ? `Server error (HTTP ${res.status}). Please try again.` : `HTTP ${res.status}`);
       console.error(`[apiFetch] ${options.method || 'GET'} ${url} → ${res.status}:`, msg);
       const err = new Error(msg) as Error & { status?: number };
       err.status = res.status;

@@ -5,6 +5,7 @@ from typing import List, Optional
 from pydantic import BaseModel
 
 from app.database import get_db
+from app.db_utils import commit_with_handling, run_with_db_retry
 from app.models.product import Product
 from app.models.staff import Staff
 from app.api.deps import require_permission
@@ -76,11 +77,14 @@ async def create_product(
     dump['estimated_time'] = est_time
     dump['estimated_time_unit'] = est_unit
 
-    db_product = Product(**dump)
-    db.add(db_product)
-    await db.commit()
-    await db.refresh(db_product)
-    return db_product
+    async def _insert(session: AsyncSession) -> dict:
+        db_product = Product(**dump)
+        session.add(db_product)
+        await session.commit()
+        await session.refresh(db_product)
+        return ProductOut.model_validate(db_product).model_dump()
+
+    return await run_with_db_retry(db, _insert, entity="product")
 
 @router.put("/{product_id}", response_model=ProductOut)
 async def update_product(
@@ -125,8 +129,7 @@ async def update_product(
     for key, value in dump.items():
         setattr(db_product, key, value)
     
-    await db.commit()
-    await db.refresh(db_product)
+    await commit_with_handling(db, entity="product", refresh_obj=db_product)
     return db_product
 
 @router.delete("/{product_id}")
@@ -141,5 +144,5 @@ async def delete_product(
         raise HTTPException(status_code=404, detail="Product not found")
     
     await db.delete(db_product)
-    await db.commit()
+    await commit_with_handling(db, entity="product", conflict_status=409)
     return {"message": "Product deleted successfully"}

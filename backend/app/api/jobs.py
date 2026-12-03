@@ -1,8 +1,11 @@
-from typing import List, Optional
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from app.database import get_db
+from app.db_utils import commit_with_handling, run_with_db_retry
 from app.models.job import Job
 from app.models.staff import Staff
 from app.schemas.job import JobCreate, JobUpdate, JobOut
@@ -40,31 +43,66 @@ async def get_jobs(db: AsyncSession = Depends(get_db)):
     await set_cache(CACHE_KEY, jobs_dict, expire_seconds=120)
     return jobs
 
+NON_NULL_JOB_DEFAULTS: Dict[str, Any] = {
+    "type": "Designing",
+    "status": "Pending",
+    "paymentStatus": "Unpaid",
+    "estimatedTimeUnit": "Hours",
+    "createdBy": "Admin",
+    "totalAmount": 0.0,
+    "paidAmount": 0.0,
+    "trackedTime": 0.0,
+    "vendorEmailSent": False,
+}
+
+
+def _prepare_job_data(job_in: JobCreate) -> Dict[str, Any]:
+    job_data = job_in.model_dump()
+    raw_id = (job_data.get("id") or "").strip()
+    job_data["id"] = raw_id if raw_id and len(raw_id) <= 50 else f"job-{uuid.uuid4().hex[:12]}"
+
+    for field, default_val in NON_NULL_JOB_DEFAULTS.items():
+        if job_data.get(field) is None or (isinstance(default_val, str) and not str(job_data.get(field) or "").strip()):
+            job_data[field] = default_val
+
+    is_des_print = job_data.get("type") == "Des+Print" or (job_data.get("title") or "").startswith("[PRINT]")
+    if job_data.get("type") == "Printing" and not is_des_print and job_data.get("status") in [None, "Pending"]:
+        job_data["status"] = "In Progress"
+
+    if job_data.get("status") in ["Progress", "In Progress"] and not job_data.get("startedAt"):
+        job_data["startedAt"] = datetime.now(timezone.utc).isoformat()
+
+    return job_data
+
+
+async def _insert_job(session: AsyncSession, job_data: Dict[str, Any]) -> Dict[str, Any]:
+    existing = await session.execute(select(Job.id).where(Job.id == job_data["id"]))
+    if existing.scalar_one_or_none():
+        raise HTTPException(status_code=400, detail="Job ID already exists")
+
+    job = Job(**job_data)
+    session.add(job)
+    await session.commit()
+    await session.refresh(job)
+    return JobOut.model_validate(job).model_dump()
+
+
 @router.post("", response_model=JobOut, status_code=status.HTTP_201_CREATED)
 async def create_job(
     job_in: JobCreate,
     db: AsyncSession = Depends(get_db),
     _: Staff = Depends(require_permission("Create Job")),
 ):
-    existing = await db.execute(select(Job).where(Job.id == job_in.id))
-    if existing.scalar_one_or_none():
-        raise HTTPException(status_code=400, detail="Job ID already exists")
-
-    job_data = job_in.model_dump()
-    is_des_print = job_data.get("type") == "Des+Print" or (job_data.get("title") or "").startswith("[PRINT]")
-    if job_data.get("type") == "Printing" and not is_des_print and job_data.get("status") in [None, "Pending"]:
-        job_data["status"] = "In Progress"
-    
-    if job_data.get("status") in ["Progress", "In Progress"] and not job_data.get("startedAt"):
-        from datetime import datetime, timezone
-        job_data["startedAt"] = datetime.now(timezone.utc).isoformat()
-
-    job = Job(**job_data)
-    db.add(job)
-    await db.commit()
-    await db.refresh(job)
+    job_data = _prepare_job_data(job_in)
+    created = await run_with_db_retry(
+        db,
+        lambda session: _insert_job(session, job_data),
+        entity="job",
+        conflict_detail="Could not save job due to invalid or duplicate data.",
+    )
     await invalidate_cache("cache:jobs")
-    return job
+    return created
+
 
 @router.put("/{job_id}", response_model=JobOut)
 async def update_job(
@@ -97,16 +135,18 @@ async def update_job(
             )
 
     if updates.get("status") in ["Progress", "In Progress"] and not getattr(job, "startedAt", None) and not updates.get("startedAt"):
-        from datetime import datetime, timezone
         updates["startedAt"] = datetime.now(timezone.utc).isoformat()
     elif "status" in updates and updates.get("status") not in ["Progress", "In Progress"] and "startedAt" not in updates:
         updates["startedAt"] = None
 
     for field, val in updates.items():
+        if field in NON_NULL_JOB_DEFAULTS:
+            default_val = NON_NULL_JOB_DEFAULTS[field]
+            if val is None or (isinstance(default_val, str) and not str(val).strip()):
+                continue
         setattr(job, field, val)
         
-    await db.commit()
-    await db.refresh(job)
+    await commit_with_handling(db, entity="job", refresh_obj=job)
     await invalidate_cache("cache:jobs")
     return job
 
@@ -121,7 +161,7 @@ async def delete_job(
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
     await db.delete(job)
-    await db.commit()
+    await commit_with_handling(db, entity="job", conflict_status=409)
     await invalidate_cache("cache:jobs")
 
 import os

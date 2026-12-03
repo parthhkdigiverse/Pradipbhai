@@ -57,10 +57,10 @@ engine = create_async_engine(
     echo=False,
     pool_size=3,
     max_overflow=5,
-    pool_recycle=300,
+    pool_recycle=45,
     pool_pre_ping=True,
     pool_timeout=15,
-    connect_args={"init_command": "SET SESSION wait_timeout=300"},
+    connect_args={"init_command": "SET SESSION wait_timeout=120"},
 )
 
 # ---------------------------------------------------------------------------

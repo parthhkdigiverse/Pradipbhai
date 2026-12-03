@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from app.database import get_db
+from app.db_utils import commit_with_handling, run_with_db_retry
 from app.models.attendance import Attendance
 from app.schemas.attendance import AttendanceCreate, AttendanceUpdate, AttendanceOut
 
@@ -73,28 +74,33 @@ async def create_attendance(
         )
 
     att_id = att_in.id or f"att-{uuid.uuid4().hex[:8]}"
-    att = Attendance(
-        id=att_id,
-        staff_id=att_in.staff_id if can_manage_all else current_user.id,
-        staff_name=att_in.staff_name if can_manage_all else current_user.name,
-        date=att_in.date,
-        check_in=att_in.check_in,
-        check_out=att_in.check_out,
-        work_hours=att_in.work_hours or 0.0,
-        overtime_hours=att_in.overtime_hours or 0.0,
-        status=att_in.status or "Present",
-        location=att_in.location,
-        punches=att_in.punches,
-        is_late=att_in.is_late or False,
-        late_minutes=att_in.late_minutes or 0,
-        penalty_amount=att_in.penalty_amount or 0.0,
-        warning_note=att_in.warning_note
-    )
-    db.add(att)
-    await db.commit()
-    await db.refresh(att)
+
+    async def _insert(session: AsyncSession) -> dict:
+        att = Attendance(
+            id=att_id,
+            staff_id=att_in.staff_id if can_manage_all else current_user.id,
+            staff_name=att_in.staff_name if can_manage_all else current_user.name,
+            date=att_in.date,
+            check_in=att_in.check_in,
+            check_out=att_in.check_out,
+            work_hours=att_in.work_hours or 0.0,
+            overtime_hours=att_in.overtime_hours or 0.0,
+            status=att_in.status or "Present",
+            location=att_in.location,
+            punches=att_in.punches,
+            is_late=att_in.is_late or False,
+            late_minutes=att_in.late_minutes or 0,
+            penalty_amount=att_in.penalty_amount or 0.0,
+            warning_note=att_in.warning_note,
+        )
+        session.add(att)
+        await session.commit()
+        await session.refresh(att)
+        return AttendanceOut.model_validate(att).model_dump()
+
+    created = await run_with_db_retry(db, _insert, entity="attendance record")
     await invalidate_cache(CACHE_KEY_ATT)
-    return att
+    return created
 
 @router.put("/{att_id}", response_model=AttendanceOut)
 async def update_attendance(
@@ -149,8 +155,7 @@ async def update_attendance(
         for field, val in updates.items():
             setattr(att, field, val)
         
-    await db.commit()
-    await db.refresh(att)
+    await commit_with_handling(db, entity="attendance record", refresh_obj=att)
     await invalidate_cache(CACHE_KEY_ATT)
     return att
 
@@ -167,5 +172,5 @@ async def delete_attendance(
     if not att:
         raise HTTPException(status_code=404, detail="Attendance record not found")
     await db.delete(att)
-    await db.commit()
+    await commit_with_handling(db, entity="attendance record", conflict_status=409)
     await invalidate_cache(CACHE_KEY_ATT)

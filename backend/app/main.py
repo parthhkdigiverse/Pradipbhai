@@ -1,9 +1,14 @@
+import logging
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from app.config import settings
 from app.database import init_db
 from app.sync_state import get_sync_version, bump_sync_version
+
+logger = logging.getLogger(__name__)
 
 # Import API Routers
 from app.api.clients import router as clients_router
@@ -52,6 +57,36 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(OperationalError)
+async def sqlalchemy_operational_exception_handler(request: Request, exc: OperationalError):
+    """Return structured JSON on transient database connection errors."""
+    logger.exception("Database operational error on %s %s: %s", request.method, request.url.path, exc)
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "Database connection was interrupted. Please try again."},
+    )
+
+
+@app.exception_handler(SQLAlchemyError)
+async def sqlalchemy_exception_handler(request: Request, exc: SQLAlchemyError):
+    """Return structured JSON on unhandled SQLAlchemy errors."""
+    logger.exception("Database error on %s %s: %s", request.method, request.url.path, exc)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Database error occurred while processing the request."},
+    )
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    """Ensure unexpected server errors return JSON detail instead of plain text."""
+    logger.exception("Unhandled error on %s %s: %s", request.method, request.url.path, exc)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Internal server error. Please try again."},
+    )
 
 # In-Memory Sync Version Middleware
 # Automatically increments revision in RAM whenever any user creates/updates/deletes data

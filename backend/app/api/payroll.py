@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from app.database import get_db
+from app.db_utils import commit_with_handling, run_with_db_retry
 from app.models.payroll import PayrollRecord
 from app.models.staff import Staff
 from app.schemas.payroll import PayrollCreate, PayrollUpdate, PayrollOut
@@ -72,10 +73,13 @@ async def create_payroll(
     db: AsyncSession = Depends(get_db),
     _current_user: Staff = Depends(require_permission("Manage Payroll"))
 ):
-    payroll = await _upsert_payroll_record(payroll_in, db)
-    await db.commit()
-    await db.refresh(payroll)
-    return payroll
+    async def _save(session: AsyncSession) -> dict:
+        payroll = await _upsert_payroll_record(payroll_in, session)
+        await session.commit()
+        await session.refresh(payroll)
+        return PayrollOut.model_validate(payroll).model_dump()
+
+    return await run_with_db_retry(db, _save, entity="payroll record")
 
 
 @router.post("/bulk", response_model=List[PayrollOut])
@@ -84,14 +88,19 @@ async def bulk_upsert_payroll(
     db: AsyncSession = Depends(get_db),
     _current_user: Staff = Depends(require_permission("Manage Payroll"))
 ):
-    records: List[PayrollRecord] = []
-    for item in items:
-        rec = await _upsert_payroll_record(item, db)
-        records.append(rec)
-    await db.commit()
-    for rec in records:
-        await db.refresh(rec)
-    return records
+    async def _save_bulk(session: AsyncSession) -> list:
+        records: List[PayrollRecord] = []
+        for item in items:
+            rec = await _upsert_payroll_record(item, session)
+            records.append(rec)
+        await session.commit()
+        out = []
+        for rec in records:
+            await session.refresh(rec)
+            out.append(PayrollOut.model_validate(rec).model_dump())
+        return out
+
+    return await run_with_db_retry(db, _save_bulk, entity="payroll records")
 
 
 @router.put("/{payroll_id}", response_model=PayrollOut)
@@ -109,8 +118,7 @@ async def update_payroll(
     for field, val in payroll_in.model_dump(exclude_unset=True).items():
         setattr(payroll, field, val)
 
-    await db.commit()
-    await db.refresh(payroll)
+    await commit_with_handling(db, entity="payroll record", refresh_obj=payroll)
     return payroll
 
 
@@ -125,4 +133,4 @@ async def delete_payroll(
     if not payroll:
         raise HTTPException(status_code=404, detail="Payroll record not found")
     await db.delete(payroll)
-    await db.commit()
+    await commit_with_handling(db, entity="payroll record", conflict_status=409)

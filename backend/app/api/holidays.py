@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import delete, select
 from app.database import get_db
+from app.db_utils import commit_with_handling, run_with_db_retry
 from app.models.holiday import Holiday, WorkingSunday
 from app.models.staff import Staff
 from app.schemas.holiday import HolidayCreate, HolidayOut, WorkingSundayPayload
@@ -30,19 +31,22 @@ async def create_holiday(
     db: AsyncSession = Depends(get_db),
     _: Staff = Depends(require_permission("Manage Holidays")),
 ):
-    # Adding a holiday on a previously overridden working Sunday restores it as a holiday.
-    await db.execute(delete(WorkingSunday).where(WorkingSunday.date == hol_in.date))
     hol_id = hol_in.id or f"hol-{uuid.uuid4().hex[:8]}"
-    hol = Holiday(
-        id=hol_id,
-        date=hol_in.date,
-        name=hol_in.name,
-        type=hol_in.type or "National"
-    )
-    db.add(hol)
-    await db.commit()
-    await db.refresh(hol)
-    return hol
+
+    async def _insert(session: AsyncSession) -> dict:
+        await session.execute(delete(WorkingSunday).where(WorkingSunday.date == hol_in.date))
+        hol = Holiday(
+            id=hol_id,
+            date=hol_in.date,
+            name=hol_in.name,
+            type=hol_in.type or "National",
+        )
+        session.add(hol)
+        await session.commit()
+        await session.refresh(hol)
+        return HolidayOut.model_validate(hol).model_dump()
+
+    return await run_with_db_retry(db, _insert, entity="holiday")
 
 
 @router.get("/working-sundays", response_model=List[str])
@@ -56,11 +60,14 @@ async def mark_sunday_working(
     db: AsyncSession = Depends(get_db),
     _: Staff = Depends(require_permission("Manage Holidays")),
 ):
-    existing = await db.execute(select(WorkingSunday).where(WorkingSunday.date == payload.date))
-    if not existing.scalar_one_or_none():
-        db.add(WorkingSunday(date=payload.date))
-        await db.commit()
-    return await _get_working_sunday_dates(db)
+    async def _mark(session: AsyncSession) -> List[str]:
+        existing = await session.execute(select(WorkingSunday).where(WorkingSunday.date == payload.date))
+        if not existing.scalar_one_or_none():
+            session.add(WorkingSunday(date=payload.date))
+            await session.commit()
+        return await _get_working_sunday_dates(session)
+
+    return await run_with_db_retry(db, _mark, entity="working sunday")
 
 
 @router.delete("/working-sundays", response_model=List[str])
@@ -80,7 +87,7 @@ async def restore_working_sundays(
         await db.execute(delete(WorkingSunday).where(WorkingSunday.date.like(f"{year}-%")))
     else:
         await db.execute(delete(WorkingSunday))
-    await db.commit()
+    await commit_with_handling(db, entity="working sunday")
     return await _get_working_sunday_dates(db)
 
 
@@ -95,4 +102,4 @@ async def delete_holiday(
     if not hol:
         raise HTTPException(status_code=404, detail="Holiday not found")
     await db.delete(hol)
-    await db.commit()
+    await commit_with_handling(db, entity="holiday", conflict_status=409)

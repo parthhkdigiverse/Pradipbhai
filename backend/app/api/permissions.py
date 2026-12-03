@@ -5,6 +5,7 @@ from typing import Dict, Any, Optional
 from pydantic import BaseModel
 
 from app.database import get_db
+from app.db_utils import run_with_db_retry
 from app.models.permission import RolePermission
 from app.models.staff import Staff
 from app.api.deps import require_permission
@@ -113,25 +114,26 @@ async def toggle_permission(
     _current_user: Staff = Depends(require_permission("Edit Permissions"))
 ):
     perm_id = f"perm-{payload.role}-{payload.action.replace(' ', '-').replace('/', '-')}"
-    
-    result = await db.execute(select(RolePermission).where(RolePermission.id == perm_id))
-    record = result.scalars().first()
-    
-    if record:
-        new_val = not record.allowed if payload.allowed is None else payload.allowed
-        record.allowed = new_val
-    else:
-        current_default = DEFAULT_PERMISSIONS.get(payload.role, {}).get(payload.action, False)
-        new_val = not current_default if payload.allowed is None else payload.allowed
-        record = RolePermission(
-            id=perm_id,
-            role=payload.role,
-            action=payload.action,
-            allowed=new_val
-        )
-        db.add(record)
-        
-    await db.commit()
-    
-    # Return updated full permissions
-    return await get_permissions(db)
+
+    async def _toggle(session: AsyncSession) -> dict:
+        result = await session.execute(select(RolePermission).where(RolePermission.id == perm_id))
+        record = result.scalars().first()
+
+        if record:
+            new_val = not record.allowed if payload.allowed is None else payload.allowed
+            record.allowed = new_val
+        else:
+            current_default = DEFAULT_PERMISSIONS.get(payload.role, {}).get(payload.action, False)
+            new_val = not current_default if payload.allowed is None else payload.allowed
+            record = RolePermission(
+                id=perm_id,
+                role=payload.role,
+                action=payload.action,
+                allowed=new_val
+            )
+            session.add(record)
+
+        await session.commit()
+        return await get_permissions(session)
+
+    return await run_with_db_retry(db, _toggle, entity="permission")

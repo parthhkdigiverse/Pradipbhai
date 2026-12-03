@@ -1,9 +1,10 @@
 import uuid
-from typing import List
+from typing import Any, Dict, List
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from app.database import get_db
+from app.db_utils import commit_with_handling, run_with_db_retry
 from app.models.project import Project
 from app.models.staff import Staff
 from app.schemas.project import ProjectCreate, ProjectUpdate, ProjectOut
@@ -44,10 +45,33 @@ async def create_project(
         product_id=product_id,
         content_calendar=calendar or []
     )
-    db.add(project)
-    await db.commit()
-    await db.refresh(project)
-    return project
+
+    async def _insert(session: AsyncSession) -> Dict[str, Any]:
+        session.add(
+            Project(
+                id=project_id,
+                title=title,
+                name=name,
+                client_id=client_id,
+                category=project.category,
+                status=project.status,
+                budget=project.budget,
+                deadline=project.deadline,
+                product_id=project.product_id,
+                content_calendar=project.content_calendar,
+            )
+        )
+        await session.commit()
+        res = await session.execute(select(Project).where(Project.id == project_id))
+        saved = res.scalar_one()
+        return ProjectOut.model_validate(saved).model_dump()
+
+    return await run_with_db_retry(
+        db,
+        _insert,
+        entity="project",
+        conflict_detail="Referenced client does not exist or project ID already exists.",
+    )
 
 @router.put("/{project_id}", response_model=ProjectOut)
 async def update_project(
@@ -83,8 +107,12 @@ async def update_project(
         from sqlalchemy.orm.attributes import flag_modified
         flag_modified(project, "content_calendar")
         
-    await db.commit()
-    await db.refresh(project)
+    await commit_with_handling(
+        db,
+        entity="project",
+        refresh_obj=project,
+        conflict_detail="Could not update project due to invalid client reference or data.",
+    )
     return project
 
 @router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -110,5 +138,5 @@ async def delete_project(
         )
 
     await db.delete(project)
-    await db.commit()
+    await commit_with_handling(db, entity="project", conflict_status=409)
 

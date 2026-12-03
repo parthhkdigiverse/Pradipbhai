@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from app.database import get_db
+from app.db_utils import commit_with_handling, run_with_db_retry
 from app.models.daily_progress import DailyProgress
 from app.models.staff import Staff
 from app.schemas.daily_progress import DailyProgressCreate, DailyProgressUpdate, DailyProgressOut
@@ -35,25 +36,30 @@ async def create_daily_progress(
 ):
     can_verify = is_admin_or_manager(current_user) or await check_any_permission(current_user, ("Verify & Rate Reports",), db)
     progress_id = progress_in.id or f"prog-{uuid.uuid4().hex[:8]}"
-    progress = DailyProgress(
-        id=progress_id,
-        employee_name=progress_in.employee_name if can_verify else current_user.name,
-        role=progress_in.role if can_verify else (current_user.role or "Employee"),
-        date=progress_in.date,
-        submitted_at=progress_in.submitted_at or datetime.now().strftime("%H:%M"),
-        tasks_done=progress_in.tasks_done or [],
-        tasks_pending=progress_in.tasks_pending or [],
-        hours_logged=progress_in.hours_logged or 0.0,
-        verification_status=(progress_in.verification_status or "Pending") if can_verify else "Pending",
-        rating=(progress_in.rating or 0) if can_verify else 0,
-        manager_remarks=progress_in.manager_remarks if can_verify else None,
-        verified_by=progress_in.verified_by if can_verify else None
-    )
-    db.add(progress)
-    await db.commit()
-    await db.refresh(progress)
+
+    async def _insert(session: AsyncSession) -> dict:
+        progress = DailyProgress(
+            id=progress_id,
+            employee_name=progress_in.employee_name if can_verify else current_user.name,
+            role=progress_in.role if can_verify else (current_user.role or "Employee"),
+            date=progress_in.date,
+            submitted_at=progress_in.submitted_at or datetime.now().strftime("%H:%M"),
+            tasks_done=progress_in.tasks_done or [],
+            tasks_pending=progress_in.tasks_pending or [],
+            hours_logged=progress_in.hours_logged or 0.0,
+            verification_status=(progress_in.verification_status or "Pending") if can_verify else "Pending",
+            rating=(progress_in.rating or 0) if can_verify else 0,
+            manager_remarks=progress_in.manager_remarks if can_verify else None,
+            verified_by=progress_in.verified_by if can_verify else None,
+        )
+        session.add(progress)
+        await session.commit()
+        await session.refresh(progress)
+        return DailyProgressOut.model_validate(progress).model_dump()
+
+    created = await run_with_db_retry(db, _insert, entity="daily progress report")
     await invalidate_cache("cache:daily_progress")
-    return progress
+    return created
 
 @router.put("/{progress_id}", response_model=DailyProgressOut)
 async def update_daily_progress(
@@ -83,8 +89,7 @@ async def update_daily_progress(
     for field, val in updates.items():
         setattr(progress, field, val)
         
-    await db.commit()
-    await db.refresh(progress)
+    await commit_with_handling(db, entity="daily progress report", refresh_obj=progress)
     await invalidate_cache("cache:daily_progress")
     return progress
 
@@ -99,5 +104,5 @@ async def delete_daily_progress(
     if not progress:
         raise HTTPException(status_code=404, detail="Daily progress record not found")
     await db.delete(progress)
-    await db.commit()
+    await commit_with_handling(db, entity="daily progress report", conflict_status=409)
     await invalidate_cache("cache:daily_progress")

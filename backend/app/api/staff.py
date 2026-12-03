@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 from app.database import get_db
+from app.db_utils import commit_with_handling, run_with_db_retry
 from app.models.staff import Staff
 from app.schemas.staff import StaffCreate, StaffUpdate, StaffOut
 from app.cache import invalidate_cache
@@ -94,45 +95,50 @@ async def create_staff(
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only Admins or Edit Permissions holders can set custom permissions")
 
     clean_email = (staff_in.email or "").strip().lower()
-    if clean_email:
-        dup_res = await db.execute(select(Staff).where(func.lower(func.trim(Staff.email)) == clean_email))
-        if dup_res.scalars().first():
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"A staff account with email '{clean_email}' already exists.",
-            )
-
     staff_id = staff_in.id or f"emp-{uuid.uuid4().hex[:8]}"
     start_time_val = staff_in.officeStartTime or staff_in.office_start_time
     end_time_val = staff_in.officeEndTime or staff_in.office_end_time
     raw_password = (staff_in.password or "").strip()
     if not raw_password:
         raise HTTPException(status_code=400, detail="Password is required when creating a staff account")
-    staff_member = Staff(
-        id=staff_id,
-        name=staff_in.name,
-        role=target_role,
-        email=clean_email or None,
-        phone=staff_in.phone,
-        department=staff_in.department,
-        address=staff_in.address,
-        avatar_url=staff_in.avatarUrl or staff_in.avatar_url,
-        status=staff_in.status or "Active",
-        join_date=staff_in.joinDate,
-        base_salary=staff_in.baseSalary or 0.0,
-        password=hash_password(raw_password),
-        encrypted_password=encrypt_password_for_admin(raw_password),
-        permissions=staff_in.permissions,
-        office_start_time=start_time_val,
-        office_end_time=end_time_val
-    )
-    db.add(staff_member)
-    await db.commit()
-    await db.refresh(staff_member)
-    
+
+    hashed_pw = hash_password(raw_password)
+    enc_pw = encrypt_password_for_admin(raw_password)
+
+    async def _insert(session: AsyncSession) -> dict:
+        if clean_email:
+            dup_res = await session.execute(select(Staff).where(func.lower(func.trim(Staff.email)) == clean_email))
+            if dup_res.scalars().first():
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"A staff account with email '{clean_email}' already exists.",
+                )
+        staff_member = Staff(
+            id=staff_id,
+            name=staff_in.name,
+            role=target_role,
+            email=clean_email or None,
+            phone=staff_in.phone,
+            department=staff_in.department,
+            address=staff_in.address,
+            avatar_url=staff_in.avatarUrl or staff_in.avatar_url,
+            status=staff_in.status or "Active",
+            join_date=staff_in.joinDate,
+            base_salary=staff_in.baseSalary or 0.0,
+            password=hashed_pw,
+            encrypted_password=enc_pw,
+            permissions=staff_in.permissions,
+            office_start_time=start_time_val,
+            office_end_time=end_time_val,
+        )
+        session.add(staff_member)
+        await session.commit()
+        await session.refresh(staff_member)
+        return _serialize_staff(staff_member)
+
+    created = await run_with_db_retry(db, _insert, entity="staff account")
     await invalidate_cache(CACHE_KEY)
-    
-    return _serialize_staff(staff_member)
+    return created
 
 
 @router.put("/me", response_model=StaffOut)
@@ -175,8 +181,7 @@ async def update_my_profile(
     for field, val in update_data.items():
         setattr(staff_member, field, val)
 
-    await db.commit()
-    await db.refresh(staff_member)
+    await commit_with_handling(db, entity="staff profile", refresh_obj=staff_member)
     await invalidate_cache(CACHE_KEY)
     return _serialize_staff(staff_member)
 
@@ -254,8 +259,7 @@ async def update_staff(
     for field, val in update_data.items():
         setattr(staff_member, field, val)
         
-    await db.commit()
-    await db.refresh(staff_member)
+    await commit_with_handling(db, entity="staff account", refresh_obj=staff_member)
     await invalidate_cache(CACHE_KEY)
     
     return _serialize_staff(staff_member)
@@ -305,5 +309,5 @@ async def delete_staff(
     if (staff_member.role or "").strip().lower() == "admin" and not is_admin_user(current_user):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only Admins can delete Admin accounts")
     await db.delete(staff_member)
-    await db.commit()
+    await commit_with_handling(db, entity="staff account", conflict_status=409)
     await invalidate_cache(CACHE_KEY)

@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, delete, and_, or_, update, func
 
 from app.database import get_db
+from app.db_utils import commit_with_handling, run_with_db_retry
 from app.models.chat import ChatMessage
 from app.api.deps import get_current_user, resolve_user_from_token
 
@@ -324,23 +325,27 @@ async def create_chat_message(
     my_ids = list(expand_identifiers(user_id, user_email, user_role))
     target_ids = list(expand_identifiers(contact_id))
     
-    msg = ChatMessage(
-        id=msg_id,
-        contact_id=str(contact_id),
-        text=payload.text,
-        sender=sender_id,
-        time=payload.time,
-        status=payload.status or "sent",
-        attachment=payload.attachment.model_dump() if payload.attachment else None,
-        reply_to=payload.replyTo.model_dump() if payload.replyTo else None,
-        reactions={},
-        is_starred=False,
-        is_forwarded=False,
-        is_edited=False
-    )
-    db.add(msg)
-    await db.commit()
-    await db.refresh(msg)
+    async def _insert(session: AsyncSession) -> ChatMessage:
+        msg = ChatMessage(
+            id=msg_id,
+            contact_id=str(contact_id),
+            text=payload.text,
+            sender=sender_id,
+            time=payload.time,
+            status=payload.status or "sent",
+            attachment=payload.attachment.model_dump() if payload.attachment else None,
+            reply_to=payload.replyTo.model_dump() if payload.replyTo else None,
+            reactions={},
+            is_starred=False,
+            is_forwarded=False,
+            is_edited=False
+        )
+        session.add(msg)
+        await session.commit()
+        await session.refresh(msg)
+        return msg
+
+    msg = await run_with_db_retry(db, _insert, entity="chat message")
     
     msg_dict = {
         "id": msg.id,
@@ -409,8 +414,7 @@ async def update_chat_message(
     if payload.isStarred is not None:
         msg.is_starred = payload.isStarred
 
-    await db.commit()
-    await db.refresh(msg)
+    await commit_with_handling(db, entity="chat message", refresh_obj=msg)
     
     base_dict = {
         "id": msg.id,
@@ -476,7 +480,7 @@ async def delete_chat_message(
     contact_aliases = expand_identifiers(contact_id)
     
     await db.delete(msg)
-    await db.commit()
+    await commit_with_handling(db, entity="chat message", conflict_status=409)
     
     # Notify both participants of deletion
     await manager.send_to_identifiers(

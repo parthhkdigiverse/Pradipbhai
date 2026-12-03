@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 from app.database import get_db
+from app.db_utils import commit_with_handling, run_with_db_retry
 from app.models.field_duty import FieldDuty
 from app.models.staff import Staff
 from app.schemas.field_duty import FieldDutyCreate, FieldDutyOut, FieldDutyBase
@@ -24,11 +25,15 @@ async def create_field_duty(
     _: Staff = Depends(require_permission("Change System Settings")),
 ):
     duty_id = duty.id or f"fd-{uuid.uuid4().hex[:8]}"
-    db_duty = FieldDuty(id=duty_id, name=duty.name, auto_logout=duty.auto_logout)
-    db.add(db_duty)
-    await db.commit()
-    await db.refresh(db_duty)
-    return db_duty
+
+    async def _insert(session: AsyncSession) -> dict:
+        db_duty = FieldDuty(id=duty_id, name=duty.name, auto_logout=duty.auto_logout)
+        session.add(db_duty)
+        await session.commit()
+        await session.refresh(db_duty)
+        return FieldDutyOut.model_validate(db_duty).model_dump()
+
+    return await run_with_db_retry(db, _insert, entity="field duty")
 
 @router.put("/{duty_id}", response_model=FieldDutyOut)
 async def update_field_duty(
@@ -45,8 +50,7 @@ async def update_field_duty(
     db_duty.name = duty.name
     if duty.auto_logout is not None:
         db_duty.auto_logout = duty.auto_logout
-    await db.commit()
-    await db.refresh(db_duty)
+    await commit_with_handling(db, entity="field duty", refresh_obj=db_duty)
     return db_duty
 
 @router.delete("/{duty_id}")
@@ -59,5 +63,5 @@ async def delete_field_duty(
     db_duty = result.scalar_one_or_none()
     if db_duty:
         await db.delete(db_duty)
-        await db.commit()
+        await commit_with_handling(db, entity="field duty", conflict_status=409)
     return {"status": "ok"}

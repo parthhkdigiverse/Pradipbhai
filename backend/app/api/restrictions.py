@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 from app.database import get_db
+from app.db_utils import run_with_db_retry
 from app.models.restriction import AccessRestriction
 from app.models.staff import Staff
 from app.api.deps import require_permission
@@ -43,26 +44,29 @@ async def save_restrictions(
     db: AsyncSession = Depends(get_db),
     _current_user: Staff = Depends(require_permission("Edit Permissions"))
 ):
-    result = await db.execute(select(AccessRestriction).where(AccessRestriction.id == "default"))
-    restriction = result.scalar_one_or_none()
-    
-    if not restriction:
-        restriction = AccessRestriction(id="default")
-        db.add(restriction)
-        
-    if payload.ipWhitelist is not None:
-        restriction.ip_whitelist = payload.ipWhitelist
-    if payload.enableTimeRestrictions is not None:
-        restriction.enable_time_restrictions = payload.enableTimeRestrictions
-    if payload.startTime is not None:
-        restriction.start_time = payload.startTime
-    if payload.endTime is not None:
-        restriction.end_time = payload.endTime
-    if payload.enableGeoRestrictions is not None:
-        restriction.enable_geo_restrictions = payload.enableGeoRestrictions
-    if payload.allowedPincodes is not None:
-        restriction.allowed_pincodes = payload.allowedPincodes
+    async def _save(session: AsyncSession) -> dict:
+        result = await session.execute(select(AccessRestriction).where(AccessRestriction.id == "default"))
+        restriction = result.scalar_one_or_none()
 
-    await db.commit()
-    await db.refresh(restriction)
-    return restriction.to_dict()
+        if not restriction:
+            restriction = AccessRestriction(id="default")
+            session.add(restriction)
+
+        if payload.ipWhitelist is not None:
+            restriction.ip_whitelist = payload.ipWhitelist
+        if payload.enableTimeRestrictions is not None:
+            restriction.enable_time_restrictions = payload.enableTimeRestrictions
+        if payload.startTime is not None:
+            restriction.start_time = payload.startTime
+        if payload.endTime is not None:
+            restriction.end_time = payload.endTime
+        if payload.enableGeoRestrictions is not None:
+            restriction.enable_geo_restrictions = payload.enableGeoRestrictions
+        if payload.allowedPincodes is not None:
+            restriction.allowed_pincodes = payload.allowedPincodes
+
+        await session.commit()
+        await session.refresh(restriction)
+        return restriction.to_dict()
+
+    return await run_with_db_retry(db, _save, entity="access restrictions")

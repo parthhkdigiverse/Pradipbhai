@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, or_
 from app.database import get_db
+from app.db_utils import commit_with_handling, run_with_db_retry
 from app.models.lead import Lead
 from app.models.staff import Staff
 from app.schemas.lead import LeadCreate, LeadUpdate, LeadOut
@@ -88,26 +89,30 @@ async def create_lead(
     _: Staff = Depends(require_permission("Create/Edit Leads")),
 ):
     lead_id = lead_in.id or f"lead-{uuid.uuid4().hex[:8]}"
-    lead = Lead(
-        id=lead_id,
-        company=lead_in.company,
-        contact=lead_in.contact,
-        email=lead_in.email,
-        phone=lead_in.phone,
-        source=lead_in.source or "Website",
-        category=lead_in.category or "Hot Lead",
-        status=lead_in.status or "Lead",
-        priority=lead_in.priority or "High",
-        is_hot=lead_in.is_hot or False,
-        expected_income=lead_in.expected_income or 0.0,
-        created_by_user_name=lead_in.created_by_user_name or "Admin",
-        date=lead_in.date,
-        follow_ups=lead_in.follow_ups or []
-    )
-    db.add(lead)
-    await db.commit()
-    await db.refresh(lead)
-    return lead
+
+    async def _insert(session: AsyncSession) -> dict:
+        lead = Lead(
+            id=lead_id,
+            company=lead_in.company,
+            contact=lead_in.contact,
+            email=lead_in.email,
+            phone=lead_in.phone,
+            source=lead_in.source or "Website",
+            category=lead_in.category or "Hot Lead",
+            status=lead_in.status or "Lead",
+            priority=lead_in.priority or "High",
+            is_hot=lead_in.is_hot or False,
+            expected_income=lead_in.expected_income or 0.0,
+            created_by_user_name=lead_in.created_by_user_name or "Admin",
+            date=lead_in.date,
+            follow_ups=lead_in.follow_ups or [],
+        )
+        session.add(lead)
+        await session.commit()
+        await session.refresh(lead)
+        return LeadOut.model_validate(lead).model_dump()
+
+    return await run_with_db_retry(db, _insert, entity="lead")
 
 @router.put("/{lead_id}", response_model=LeadOut)
 async def update_lead(
@@ -124,8 +129,7 @@ async def update_lead(
     for field, val in lead_in.model_dump(exclude_unset=True).items():
         setattr(lead, field, val)
         
-    await db.commit()
-    await db.refresh(lead)
+    await commit_with_handling(db, entity="lead", refresh_obj=lead)
     return lead
 
 @router.delete("/{lead_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -139,4 +143,4 @@ async def delete_lead(
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
     await db.delete(lead)
-    await db.commit()
+    await commit_with_handling(db, entity="lead", conflict_status=409)

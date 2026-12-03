@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 from app.database import get_db
+from app.db_utils import run_with_db_retry
 from app.models.setting import SystemSetting
 from app.models.staff import Staff
 from app.api.deps import require_permission
@@ -75,12 +76,6 @@ async def update_system_settings(
     db: AsyncSession = Depends(get_db),
     _current_user: Staff = Depends(require_permission("Change System Settings")),
 ):
-    result = await db.execute(select(SystemSetting).where(SystemSetting.id == "default"))
-    setting = result.scalar_one_or_none()
-    if not setting:
-        setting = SystemSetting(id="default")
-        db.add(setting)
-
     field_map = {
         "dateFormat": "date_format",
         "timeFormat": "time_format",
@@ -100,12 +95,22 @@ async def update_system_settings(
         "latePenaltyAmount": "late_penalty_amount",
     }
 
-    for camel_key, snake_key in field_map.items():
-        val = getattr(payload, camel_key)
-        if val is not None:
-            setattr(setting, snake_key, val)
+    async def _save(session: AsyncSession) -> dict:
+        result = await session.execute(select(SystemSetting).where(SystemSetting.id == "default"))
+        setting = result.scalar_one_or_none()
+        if not setting:
+            setting = SystemSetting(id="default")
+            session.add(setting)
 
-    await db.commit()
-    await db.refresh(setting)
+        for camel_key, snake_key in field_map.items():
+            val = getattr(payload, camel_key)
+            if val is not None:
+                setattr(setting, snake_key, val)
+
+        await session.commit()
+        await session.refresh(setting)
+        return setting.to_dict()
+
+    saved = await run_with_db_retry(db, _save, entity="system settings")
     await invalidate_cache(CACHE_KEY_SETTINGS)
-    return setting.to_dict()
+    return saved

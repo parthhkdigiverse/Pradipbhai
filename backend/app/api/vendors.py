@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 from app.database import get_db
+from app.db_utils import commit_with_handling, run_with_db_retry
 from app.models.vendor import Vendor
 from app.models.staff import Staff
 from app.schemas.vendor import VendorCreate, VendorUpdate, VendorOut
@@ -39,16 +40,20 @@ async def create_vendor(
         )
 
     vendor_id = vendor_in.id or f"vendor-{uuid.uuid4().hex[:8]}"
-    vendor = Vendor(
-        id=vendor_id,
-        name=trimmed_name,
-        description=vendor_in.description,
-        category=category
-    )
-    db.add(vendor)
-    await db.commit()
-    await db.refresh(vendor)
-    return vendor
+
+    async def _insert(session: AsyncSession) -> dict:
+        vendor = Vendor(
+            id=vendor_id,
+            name=trimmed_name,
+            description=vendor_in.description,
+            category=category,
+        )
+        session.add(vendor)
+        await session.commit()
+        await session.refresh(vendor)
+        return VendorOut.model_validate(vendor).model_dump()
+
+    return await run_with_db_retry(db, _insert, entity="vendor")
 
 @router.put("/{vendor_id}", response_model=VendorOut)
 async def update_vendor(
@@ -86,8 +91,7 @@ async def update_vendor(
     if vendor_in.category is not None:
         db_vendor.category = new_category
 
-    await db.commit()
-    await db.refresh(db_vendor)
+    await commit_with_handling(db, entity="vendor", refresh_obj=db_vendor)
     return db_vendor
 
 @router.delete("/{vendor_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -101,4 +105,4 @@ async def delete_vendor(
     if not vendor:
         raise HTTPException(status_code=404, detail="Vendor not found")
     await db.delete(vendor)
-    await db.commit()
+    await commit_with_handling(db, entity="vendor", conflict_status=409)
