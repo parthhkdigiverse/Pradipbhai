@@ -1226,7 +1226,16 @@ export function DataProvider({ children }: { children: ReactNode }) {
         saveCache('cache_payroll', normPayroll);
       }
       if (progressRes.status === 'fulfilled' && Array.isArray(progressRes.value)) {
-        const normProgress = progressRes.value.map((r: any) => normalizeDailyProgress(r));
+        const normProgress = progressRes.value
+          .map((r: any) => normalizeDailyProgress(r))
+          .sort((a: any, b: any) => {
+            const dateDiff = String(b?.date || '').localeCompare(String(a?.date || ''));
+            if (dateDiff !== 0) return dateDiff;
+            const cA = a?.created_at ? new Date(a.created_at).getTime() : 0;
+            const cB = b?.created_at ? new Date(b.created_at).getTime() : 0;
+            if (cA !== cB) return cB - cA;
+            return String(b?.submittedAt || '').localeCompare(String(a?.submittedAt || ''));
+          });
         setDailyProgressRecords(normProgress);
         saveCache('cache_daily_progress', normProgress);
       }

@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Optional, List, Any
 from pydantic import BaseModel, ConfigDict
 
@@ -28,4 +29,5 @@ class DailyProgressUpdate(BaseModel):
 
 class DailyProgressOut(DailyProgressBase):
     id: str
+    created_at: Optional[datetime] = None
     model_config = ConfigDict(from_attributes=True)

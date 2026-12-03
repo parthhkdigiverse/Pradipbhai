@@ -59,8 +59,19 @@ export function DailyProgressPage() {
 
   // Scope reports strictly to current user unless Admin / Manager / Verify & Rate permission
   const scopedRecords = useMemo(() => {
-    if (canViewAllReports) return records;
-    return records.filter(isOwnProgressRecord);
+    const base = canViewAllReports ? records : records.filter(isOwnProgressRecord);
+    return [...base].sort((a: any, b: any) => {
+      const dateDiff = String(b?.date || '').localeCompare(String(a?.date || ''));
+      if (dateDiff !== 0) return dateDiff;
+      const cA = a?.created_at ? new Date(a.created_at).getTime() : 0;
+      const cB = b?.created_at ? new Date(b.created_at).getTime() : 0;
+      const safeCA = Number.isNaN(cA) ? 0 : cA;
+      const safeCB = Number.isNaN(cB) ? 0 : cB;
+      if (safeCA !== safeCB) return safeCB - safeCA;
+      const subDiff = String(b?.submittedAt || b?.submitted_at || '').localeCompare(String(a?.submittedAt || a?.submitted_at || ''));
+      if (subDiff !== 0) return subDiff;
+      return String(b?.id || '').localeCompare(String(a?.id || ''));
+    });
   }, [records, canViewAllReports, currentUserId, currentUserName, currentUserEmail]);
 
   // Filtered daily reports by search, status, and date
