@@ -1604,12 +1604,15 @@ export function DataProvider({ children }: { children: ReactNode }) {
     try {
       const data = await apiFetch(`${API_BASE_URL}/jobs`, { method: 'POST', body: JSON.stringify(jobData) });
       const norm = normalizeJob(data);
-      setJobs(prev => [norm, ...prev]);
+      setJobs(prev => {
+        const next = [norm, ...prev.filter(j => j.id !== norm.id)];
+        saveCache('cache_jobs', next);
+        return next;
+      });
       return norm;
-    } catch {
-      const norm = normalizeJob(jobData);
-      setJobs(prev => [norm, ...prev]);
-      return norm;
+    } catch (err) {
+      console.warn('[addJob] Failed to save job via API:', err);
+      throw err;
     }
   };
 

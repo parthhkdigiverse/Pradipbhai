@@ -1,5 +1,5 @@
 import { useState, useMemo, useEffect, useRef } from 'react';
-import { Search, Plus, X, Briefcase, Play, Edit, FilterX, Square, Clock, Mail, ChevronDown, ExternalLink, Link, Folder, CheckCircle2, Trash2, RotateCcw, MessageSquare, LayoutGrid, Pause, Eye, Printer, ArrowUpDown, ArrowUp, ArrowDown, Info } from 'lucide-react';
+import { Search, Plus, X, Briefcase, Play, Edit, FilterX, Square, Clock, Mail, ChevronDown, ExternalLink, Link, Folder, CheckCircle2, Trash2, RotateCcw, MessageSquare, LayoutGrid, Pause, Eye, Printer, ArrowUpDown, ArrowUp, ArrowDown, Info, AlertCircle, Loader2 } from 'lucide-react';
 import { useData, isDesigningJob, isPrintingJob } from '../context/DataContext';
 import { useSettings } from '../context/SettingsContext';
 import { useConfirm } from '../context/ConfirmContext';
@@ -415,6 +415,8 @@ export function JobsPage() {
   
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingJobId, setEditingJobId] = useState<string | null>(null);
+  const [isSavingJob, setIsSavingJob] = useState(false);
+  const [jobModalError, setJobModalError] = useState('');
   
   // Job Type for the modal (Designing, Printing, or Des+Print)
   const [newJobType, setNewJobType] = useState<'Designing' | 'Printing' | 'Des+Print'>('Designing');
@@ -953,16 +955,22 @@ export function JobsPage() {
       setEditingJobId(null);
       setOverrideReason('');
     }
+    setJobModalError('');
+    setIsSavingJob(false);
     setIsModalOpen(true);
   };
 
   const handleCloseModal = () => {
     setIsModalOpen(false);
     setEditingJobId(null);
+    setJobModalError('');
+    setIsSavingJob(false);
   };
 
   const handleSaveJob = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingJob) return;
+    setJobModalError('');
 
     const originalDueDate = editingJobId ? (jobs.find(j => j.id === editingJobId)?.dueDate || '') : '';
     if (formData.dueDate && (!editingJobId || formData.dueDate !== originalDueDate)) {
@@ -1013,73 +1021,85 @@ export function JobsPage() {
       status: (!editingJobId && newJobType === 'Printing') ? 'In Progress' : (formData.status || 'Pending'),
     };
 
-    if (editingJobId) {
-      const existingJob = jobs.find(j => j.id === editingJobId);
-      const isProgressNow = jobData.status === 'Progress' || jobData.status === 'In Progress';
-      const wasProgress = existingJob?.status === 'Progress' || existingJob?.status === 'In Progress';
-      let updatedStartedAt = existingJob?.startedAt;
-      let finalTracked = existingJob?.trackedTime || 0;
+    setIsSavingJob(true);
+    try {
+      if (editingJobId) {
+        const existingJob = jobs.find(j => j.id === editingJobId);
+        const isProgressNow = jobData.status === 'Progress' || jobData.status === 'In Progress';
+        const wasProgress = existingJob?.status === 'Progress' || existingJob?.status === 'In Progress';
+        let updatedStartedAt = existingJob?.startedAt;
+        let finalTracked = existingJob?.trackedTime || 0;
 
-      if (isProgressNow && !wasProgress) {
-        updatedStartedAt = new Date().toISOString();
-      } else if (!isProgressNow && wasProgress) {
-        const now = Date.now();
-        const { elapsed } = await finalizeRunningSession(existingJob, now);
-        finalTracked += elapsed;
-        updatedStartedAt = null;
-      }
+        if (isProgressNow && !wasProgress) {
+          updatedStartedAt = new Date().toISOString();
+        } else if (!isProgressNow && wasProgress) {
+          const now = Date.now();
+          const { elapsed } = await finalizeRunningSession(existingJob, now);
+          finalTracked += elapsed;
+          updatedStartedAt = null;
+        }
 
-      const creatorName = formData.createdBy?.trim() || currentUser?.name || localStorage.getItem('userName') || (currentUserRole === 'Admin' ? 'Admin' : 'Staff');
+        const creatorName = formData.createdBy?.trim() || currentUser?.name || localStorage.getItem('userName') || (currentUserRole === 'Admin' ? 'Admin' : 'Staff');
 
-      updateJob(editingJobId, {
-        ...jobData,
-        createdBy: formData.createdBy?.trim() || existingJob?.createdBy || creatorName,
-        startedAt: updatedStartedAt,
-        trackedTime: finalTracked
-      });
-    } else {
-      const creatorName = formData.createdBy?.trim() || currentUser?.name || localStorage.getItem('userName') || (currentUserRole === 'Admin' ? 'Admin' : 'Staff');
-
-      if (newJobType === 'Des+Print') {
-        const batchTs = Date.now();
-        const designJobId = `job-${batchTs}-d`;
-        // Create Designing Job
-        const designJob = {
+        await updateJob(editingJobId, {
           ...jobData,
-          id: designJobId,
-          createdBy: creatorName,
-          createdAt: new Date().toISOString().split('T')[0],
-          type: 'Des+Print',
-          title: `[DESIGN] ${jobData.title}`
-        };
-        // Create Printing Job
-        const printJob = {
-          ...jobData,
-          id: `job-${batchTs}-p`,
-          createdBy: creatorName,
-          createdAt: new Date().toISOString().split('T')[0],
-          type: 'Des+Print',
-          title: `[PRINT] ${jobData.title}`,
-          status: 'Awaiting Design',
-          delayReason: designJobId, // Use delayReason field to store the linked design job ID temporarily
-          teamId: '' // Print job should remain unassigned initially
-        };
-        addJob(designJob);
-        addJob(printJob);
+          createdBy: formData.createdBy?.trim() || existingJob?.createdBy || creatorName,
+          startedAt: updatedStartedAt,
+          trackedTime: finalTracked
+        });
+        toast.success('Job updated.');
       } else {
-        const isProgress = newJobType === 'Printing' || jobData.status === 'Progress' || jobData.status === 'In Progress';
-        const newJob = {
-          ...jobData,
-          id: `job-${Date.now()}`,
-          createdBy: creatorName,
-          status: newJobType === 'Printing' ? 'In Progress' : (jobData.status || 'Pending'),
-          startedAt: isProgress ? new Date().toISOString() : null,
-          createdAt: new Date().toISOString().split('T')[0]
-        };
-        addJob(newJob);
+        const creatorName = formData.createdBy?.trim() || currentUser?.name || localStorage.getItem('userName') || (currentUserRole === 'Admin' ? 'Admin' : 'Staff');
+
+        if (newJobType === 'Des+Print') {
+          const batchTs = Date.now();
+          const designJobId = `job-${batchTs}-d`;
+          // Create Designing Job
+          const designJob = {
+            ...jobData,
+            id: designJobId,
+            createdBy: creatorName,
+            createdAt: new Date().toISOString().split('T')[0],
+            type: 'Des+Print',
+            title: `[DESIGN] ${jobData.title}`
+          };
+          // Create Printing Job
+          const printJob = {
+            ...jobData,
+            id: `job-${batchTs}-p`,
+            createdBy: creatorName,
+            createdAt: new Date().toISOString().split('T')[0],
+            type: 'Des+Print',
+            title: `[PRINT] ${jobData.title}`,
+            status: 'Awaiting Design',
+            delayReason: designJobId, // Use delayReason field to store the linked design job ID temporarily
+            teamId: '' // Print job should remain unassigned initially
+          };
+          await addJob(designJob);
+          await addJob(printJob);
+          toast.success('Design & Printing jobs created.');
+        } else {
+          const isProgress = newJobType === 'Printing' || jobData.status === 'Progress' || jobData.status === 'In Progress';
+          const newJob = {
+            ...jobData,
+            id: `job-${Date.now()}`,
+            createdBy: creatorName,
+            status: newJobType === 'Printing' ? 'In Progress' : (jobData.status || 'Pending'),
+            startedAt: isProgress ? new Date().toISOString() : null,
+            createdAt: new Date().toISOString().split('T')[0]
+          };
+          await addJob(newJob);
+          toast.success('Job added.');
+        }
       }
+      handleCloseModal();
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to save job. Please try again.';
+      setJobModalError(msg);
+      toast.error(msg);
+    } finally {
+      setIsSavingJob(false);
     }
-    handleCloseModal();
   };
 
   const logWorkSession = async (jobId: string, jobTitle: string, startTime: number, endTime: number) => {
@@ -1390,7 +1410,11 @@ export function JobsPage() {
             workLink: job.workLink || '',
             workLocation: job.workLocation || ''
           };
-          await addJob(newPrintingJob);
+          try {
+            await addJob(newPrintingJob);
+          } catch (err: any) {
+            toast.error(err?.message || 'Failed to auto-create printing job.');
+          }
         }
       }
     }
@@ -2583,6 +2607,12 @@ export function JobsPage() {
             </div>
             
             <form onSubmit={handleSaveJob} className="p-4 sm:p-5 space-y-4 overflow-y-auto flex-1">
+              {jobModalError && (
+                <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs font-bold text-rose-700 flex items-center gap-2 animate-in fade-in">
+                  <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />
+                  <span>{jobModalError}</span>
+                </div>
+              )}
               
               {/* Job Type Changer (Editing) */}
               {editingJobId && newJobType !== 'Des+Print' && (
@@ -3029,8 +3059,9 @@ export function JobsPage() {
                 <button type="button" onClick={handleCloseModal} className="px-4 py-2 text-sm font-semibold text-gray-600 hover:text-gray-800 hover:bg-white/50 rounded-xl transition-all">
                   Cancel
                 </button>
-                <button type="submit" className="px-6 py-2 bg-primary hover:bg-primary text-white text-sm font-bold rounded-xl shadow-sm transition-all">
-                  {editingJobId ? 'Save Changes' : 'Save Job'}
+                <button type="submit" disabled={isSavingJob} className="px-6 py-2 bg-primary hover:bg-primary text-white text-sm font-bold rounded-xl shadow-sm transition-all disabled:opacity-50 flex items-center gap-2">
+                  {isSavingJob && <Loader2 className="w-4 h-4 animate-spin" />}
+                  {isSavingJob ? 'Saving...' : (editingJobId ? 'Save Changes' : 'Save Job')}
                 </button>
               </div>
             </form>
