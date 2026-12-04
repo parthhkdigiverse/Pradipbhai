@@ -18,6 +18,7 @@ import { formatDate } from '../utils/dateFormatter';
 
 interface LeadDetailsModalProps {
   lead: any | null;
+  productName?: string;
   onClose: () => void;
 }
 
@@ -53,7 +54,7 @@ const getPriorityBadgeClasses = (priority: string) => {
   }
 };
 
-export function LeadDetailsModal({ lead, onClose }: LeadDetailsModalProps) {
+export function LeadDetailsModal({ lead, productName, onClose }: LeadDetailsModalProps) {
   const { dateFormat } = useSettings();
 
   useEffect(() => {
@@ -143,7 +144,7 @@ export function LeadDetailsModal({ lead, onClose }: LeadDetailsModalProps) {
             </div>
 
             {/* Highlight Summary Bar */}
-            <div className="grid grid-cols-3 gap-2 pt-3 border-t border-primary/10 mt-3 text-center">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-3 border-t border-primary/10 mt-3 text-center">
               <div className="bg-white/80 p-2.5 rounded-xl border border-gray-100 shadow-2xs">
                 <span className="text-[10px] uppercase font-bold text-gray-400 block mb-0.5">Expected Income</span>
                 <span className="text-base font-extrabold text-emerald-600">₹{expectedIncome.toLocaleString()}</span>
@@ -151,6 +152,10 @@ export function LeadDetailsModal({ lead, onClose }: LeadDetailsModalProps) {
               <div className="bg-white/80 p-2.5 rounded-xl border border-gray-100 shadow-2xs">
                 <span className="text-[10px] uppercase font-bold text-gray-400 block mb-0.5">Source</span>
                 <span className="text-sm font-bold text-gray-800 block truncate">{lead.source || '—'}</span>
+              </div>
+              <div className="bg-white/80 p-2.5 rounded-xl border border-gray-100 shadow-2xs">
+                <span className="text-[10px] uppercase font-bold text-gray-400 block mb-0.5">Product</span>
+                <span className="text-sm font-bold text-gray-800 block truncate" title={productName || undefined}>{productName || '—'}</span>
               </div>
               <div className="bg-white/80 p-2.5 rounded-xl border border-gray-100 shadow-2xs">
                 <span className="text-[10px] uppercase font-bold text-gray-400 block mb-0.5">Follow-ups</span>

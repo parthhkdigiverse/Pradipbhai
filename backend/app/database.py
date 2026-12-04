@@ -330,11 +330,15 @@ async def init_db():
 
         if "leads" in inspector.get_table_names():
             columns = [c["name"] for c in inspector.get_columns("leads")]
-            if "description" not in columns:
-                try:
-                    sync_conn.execute(text("ALTER TABLE leads ADD COLUMN `description` TEXT NULL"))
-                except Exception as e:
-                    print(f"⚠️ Column addition notice for leads.description: {e}")
+            for col_name, col_type in [
+                ("description", "TEXT NULL"),
+                ("product_id", "VARCHAR(50) NULL"),
+            ]:
+                if col_name not in columns:
+                    try:
+                        sync_conn.execute(text(f"ALTER TABLE leads ADD COLUMN `{col_name}` {col_type}"))
+                    except Exception as e:
+                        print(f"⚠️ Column addition notice for leads.{col_name}: {e}")
 
     async with engine.begin() as conn:
         await conn.run_sync(check_and_create)

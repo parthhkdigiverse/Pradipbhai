@@ -34,6 +34,7 @@ async def get_leads_paginated(
     search: Optional[str] = None,
     status_filter: Optional[str] = Query(None, alias="status"),
     category: Optional[str] = None,
+    product_id: Optional[str] = None,
     hot_only: bool = False,
     db: AsyncSession = Depends(get_db),
     _: Staff = Depends(require_permission("View Leads", "Create/Edit Leads")),
@@ -58,6 +59,8 @@ async def get_leads_paginated(
         filters.append(Lead.status == status_filter.strip())
     if category and category.strip().lower() != "all":
         filters.append(Lead.category == category.strip())
+    if product_id and product_id.strip().lower() != "all":
+        filters.append(Lead.product_id == product_id.strip())
     if hot_only:
         filters.append(Lead.is_hot.is_(True))
 
@@ -100,6 +103,7 @@ async def create_lead(
             email=lead_in.email,
             phone=lead_in.phone,
             source=lead_in.source or "Other",
+            product_id=(lead_in.product_id or "").strip() or None,
             category=lead_in.category or "Hot Lead",
             status=lead_in.status or "Lead",
             priority=lead_in.priority or "High",
@@ -135,6 +139,9 @@ async def update_lead(
         for field, val in updates.items():
             if field == "company":
                 setattr(lead, "company", (val or "").strip())
+                continue
+            if field == "product_id":
+                setattr(lead, "product_id", (val or "").strip() or None)
                 continue
             if field in ("status", "priority") and (val is None or not str(val).strip()):
                 continue

@@ -737,6 +737,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
     ) || 0;
     const createdByVal = l.createdByUserName || l.created_by_user_name || 'Admin';
     const normStatus = l.status === 'New' ? 'Lead' : (l.status || 'Lead');
+    const productIdVal = l.productId !== undefined ? l.productId : (l.product_id ?? '');
     return {
       ...l,
       id: l.id,
@@ -745,6 +746,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
       email: l.email || '',
       phone: l.phone || '',
       source: l.source || 'Website',
+      productId: productIdVal || '',
+      product_id: productIdVal || null,
       category: l.category || 'Hot Lead',
       status: normStatus,
       priority: l.priority || (isHotVal ? 'High' : 'Medium'),
@@ -775,10 +778,14 @@ export function DataProvider({ children }: { children: ReactNode }) {
     if (input.createdByUserName !== undefined && payload.created_by_user_name === undefined) {
       payload.created_by_user_name = input.createdByUserName;
     }
+    if (input.productId !== undefined && payload.product_id === undefined) {
+      payload.product_id = input.productId ? String(input.productId).trim() : null;
+    }
     delete payload.isHot;
     delete payload.expectedIncome;
     delete payload.followUps;
     delete payload.createdByUserName;
+    delete payload.productId;
     delete payload.followUpDate;
     delete payload.followUpNote;
     return payload;

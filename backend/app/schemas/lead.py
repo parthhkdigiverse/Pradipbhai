@@ -47,6 +47,7 @@ class LeadBase(BaseModel):
     email: Optional[str] = None
     phone: Optional[str] = None
     source: Optional[str] = "Website"
+    product_id: Optional[str] = None
     category: Optional[str] = "Hot Lead"
     status: Optional[str] = "Lead"
     priority: Optional[str] = "High"
@@ -65,6 +66,7 @@ class LeadCreate(LeadBase):
     email: Optional[str] = Field(default=None, max_length=255)
     phone: Optional[str] = Field(default=None, max_length=50)
     source: Optional[str] = Field(default="Website", max_length=100)
+    product_id: Optional[str] = Field(default=None, max_length=50)
     category: Optional[str] = Field(default="Hot Lead", max_length=100)
     status: Optional[str] = Field(default="Lead", max_length=50)
     priority: Optional[str] = Field(default="High", max_length=50)
@@ -92,6 +94,7 @@ class LeadUpdate(BaseModel):
     email: Optional[str] = Field(default=None, max_length=255)
     phone: Optional[str] = Field(default=None, max_length=50)
     source: Optional[str] = Field(default=None, max_length=100)
+    product_id: Optional[str] = Field(default=None, max_length=50)
     category: Optional[str] = Field(default=None, max_length=100)
     status: Optional[str] = Field(default=None, max_length=50)
     priority: Optional[str] = Field(default=None, max_length=50)

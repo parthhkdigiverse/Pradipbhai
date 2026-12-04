@@ -30,7 +30,7 @@ export function LeadsPage() {
   const { dateFormat } = useSettings();
   const { confirm } = useConfirm();
   const toast = useToast();
-  const { leads, addLead, updateLead, deleteLead, convertLeadToClient, currentUser, currentUserRole, hasPermission } = useData();
+  const { leads, products, addLead, updateLead, deleteLead, convertLeadToClient, currentUser, currentUserRole, hasPermission } = useData();
   const canCreateEditLeads = hasPermission(currentUserRole, 'Create/Edit Leads');
   const canDeleteLeads = hasPermission(currentUserRole, 'Delete Leads');
   const [searchTerm, setSearchTerm] = useState('');
@@ -38,6 +38,7 @@ export function LeadsPage() {
   const [filterStatus, setFilterStatus] = useState('All');
   const [filterCategory, setFilterCategory] = useState('All');
   const [filterSource, setFilterSource] = useState('All');
+  const [filterProduct, setFilterProduct] = useState('All');
   const [filterPriority, setFilterPriority] = useState('All');
   const [filterDateFrom, setFilterDateFrom] = useState('');
   const [filterDateTo, setFilterDateTo] = useState('');
@@ -48,7 +49,17 @@ export function LeadsPage() {
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchTerm, filterStatus, filterCategory, filterSource, filterPriority, filterDateFrom, filterDateTo, filterHot]);
+  }, [searchTerm, filterStatus, filterCategory, filterSource, filterProduct, filterPriority, filterDateFrom, filterDateTo, filterHot]);
+
+  const getProductName = (productId?: string | null) => {
+    if (!productId) return '';
+    return products.find(p => p.id === productId)?.name || '';
+  };
+
+  const sortedProductOptions = useMemo(
+    () => sortSelectOptions(products.map(p => ({ value: p.id, label: p.name }))),
+    [products]
+  );
 
   // Dynamic Lead Categories
   const [leadCategories, setLeadCategories] = useState<string[]>(() => {
@@ -196,6 +207,7 @@ export function LeadsPage() {
     setFilterStatus('All');
     setFilterCategory('All');
     setFilterSource('All');
+    setFilterProduct('All');
     setFilterPriority('All');
     setFilterDateFrom('');
     setFilterDateTo('');
@@ -353,6 +365,7 @@ export function LeadsPage() {
       email: lead.email || '',
       phone: lead.phone || '',
       source: resolveSourceOption(lead.source || ''),
+      productId: lead.productId || lead.product_id || '',
       description: lead.description || '',
       status: lead.status === 'New' ? 'Lead' : (lead.status || 'Lead'),
     });
@@ -407,6 +420,7 @@ export function LeadsPage() {
     email: '',
     phone: '',
     source: DEFAULT_SOURCES[0],
+    productId: '',
     category: 'Warm Lead',
     status: 'Lead',
     expectedIncome: '',
@@ -426,6 +440,7 @@ export function LeadsPage() {
       email: '',
       phone: '',
       source: leadSources[0] || DEFAULT_SOURCES[0],
+      productId: '',
       category: 'Warm Lead',
       status: 'Lead',
       expectedIncome: '',
@@ -459,6 +474,7 @@ export function LeadsPage() {
           email: lead.email || '',
           phone: lead.phone || '',
           source: resolveSourceOption(lead.source || ''),
+          productId: lead.productId || lead.product_id || '',
           category: lead.category || 'Warm Lead',
           status: lead.status === 'New' ? 'Lead' : (lead.status || 'Lead'),
           expectedIncome: lead.expectedIncome !== undefined && lead.expectedIncome !== null ? String(lead.expectedIncome) : '',
@@ -568,12 +584,14 @@ export function LeadsPage() {
 
       // 2. Search Filter (null-safe)
       const searchLower = searchTerm.toLowerCase();
+      const prodName = getProductName(lead.productId || lead.product_id);
       const matchesSearch = 
         (lead.company || '').toLowerCase().includes(searchLower) ||
         (lead.contact || '').toLowerCase().includes(searchLower) ||
         (lead.email || '').toLowerCase().includes(searchLower) ||
         (lead.phone || '').toLowerCase().includes(searchLower) ||
         (lead.source && lead.source.toLowerCase().includes(searchLower)) ||
+        (prodName && prodName.toLowerCase().includes(searchLower)) ||
         (lead.category && lead.category.toLowerCase().includes(searchLower)) ||
         (lead.description && lead.description.toLowerCase().includes(searchLower)) ||
         (Array.isArray(lead.followUps) && lead.followUps.some((fu: any) => String(fu?.note || '').toLowerCase().includes(searchLower))) ||
@@ -587,6 +605,7 @@ export function LeadsPage() {
       if (filterStatus !== 'All' && lead.status !== filterStatus) return false;
       if (filterCategory !== 'All' && lead.category !== filterCategory) return false;
       if (filterSource !== 'All' && normalizeSourceKey(lead.source) !== normalizeSourceKey(filterSource)) return false;
+      if (filterProduct !== 'All' && (lead.productId || lead.product_id || '') !== filterProduct) return false;
       if (filterPriority !== 'All' && lead.priority !== filterPriority) return false;
       
       if (filterDateFrom && lead.date && new Date(lead.date) < new Date(filterDateFrom)) return false;
@@ -594,7 +613,7 @@ export function LeadsPage() {
 
       return true;
     });
-  }, [leads, searchTerm, filterStatus, filterCategory, filterSource, filterPriority, filterDateFrom, filterDateTo, filterHot]);
+  }, [leads, products, searchTerm, filterStatus, filterCategory, filterSource, filterProduct, filterPriority, filterDateFrom, filterDateTo, filterHot]);
 
   const paginatedLeads = useMemo(() => {
     return filteredLeads.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage);
@@ -975,7 +994,7 @@ export function LeadsPage() {
                   filterHot ? 'bg-white/30 text-white' : 'bg-orange-100 text-orange-600'
                 }`}>{hotLeadsCount}</span>
               </button>
-              {(searchTerm !== '' || filterStatus !== 'All' || filterCategory !== 'All' || filterSource !== 'All' || filterPriority !== 'All' || filterDateFrom !== '' || filterDateTo !== '' || filterHot) && (
+              {(searchTerm !== '' || filterStatus !== 'All' || filterCategory !== 'All' || filterSource !== 'All' || filterProduct !== 'All' || filterPriority !== 'All' || filterDateFrom !== '' || filterDateTo !== '' || filterHot) && (
                 <button 
                   onClick={(e) => { e.stopPropagation(); resetFilters(); }}
                   className="px-4 py-2 bg-red-500/10 hover:bg-red-500/20 text-red-500 rounded-lg text-sm font-bold transition-all flex items-center gap-2"
@@ -989,7 +1008,7 @@ export function LeadsPage() {
           </button>
           <div className={`transition-all duration-300 overflow-hidden ${showFilters ? 'max-h-[600px] opacity-100' : 'max-h-0 opacity-0'}`}>
             <div className="px-5 pb-5">
-              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
                 <div>
                   <label className="text-[10px] font-semibold text-gray-500 uppercase tracking-wider mb-1 block">Status</label>
                   <SearchableSelect
@@ -1021,6 +1040,17 @@ export function LeadsPage() {
                       { value: 'All', label: 'All Sources' },
                       ...availableSources.map(s => ({ value: s, label: s }))
                     ])}
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-semibold text-gray-500 uppercase tracking-wider mb-1 block">Product</label>
+                  <SearchableSelect
+                    value={filterProduct}
+                    onChange={setFilterProduct}
+                    options={[
+                      { value: 'All', label: 'All Products' },
+                      ...sortedProductOptions
+                    ]}
                   />
                 </div>
                 <div>
@@ -1089,6 +1119,7 @@ export function LeadsPage() {
                             <th className="px-5 py-3">Lead Info</th>
                             <th className="px-5 py-3">Contact</th>
                             <th className="px-5 py-3">Source</th>
+                            <th className="px-5 py-3">Product</th>
                             <th className="px-5 py-3">Status</th>
                             <th className="px-5 py-3">Follow-up</th>
                             <th className="px-5 py-3 text-right">Actions</th>
@@ -1127,6 +1158,18 @@ export function LeadsPage() {
                                       {!editRowData.source && <option value="">Select Source...</option>}
                                       {availableSources.map(src => (
                                         <option key={src} value={src}>{src}</option>
+                                      ))}
+                                    </select>
+                                  </td>
+                                  <td className="px-5 py-3">
+                                    <select
+                                      value={editRowData.productId || ''}
+                                      onChange={e => setEditRowData({...editRowData, productId: e.target.value})}
+                                      className="w-full px-2 py-1 bg-white/70 border border-primary rounded text-xs text-gray-800"
+                                    >
+                                      <option value="">Select Product...</option>
+                                      {sortedProductOptions.map(opt => (
+                                        <option key={opt.value} value={opt.value}>{opt.label}</option>
                                       ))}
                                     </select>
                                   </td>
@@ -1224,6 +1267,11 @@ export function LeadsPage() {
                                     </div>
                                   </td>
                                   <td className="px-5 py-3">
+                                    <span className="text-[12px] font-medium text-gray-700">
+                                      {getProductName(lead.productId || lead.product_id) || <span className="text-gray-400">—</span>}
+                                    </span>
+                                  </td>
+                                  <td className="px-5 py-3">
                                     {getStatusBadge(lead)}
                                   </td>
                                   <td className="px-5 py-3">
@@ -1301,7 +1349,7 @@ export function LeadsPage() {
                             </tr>
                             {expandedRowId === lead.id && (
                               <tr className="bg-white/40">
-                                <td colSpan={6} className="px-8 py-6 border-b border-white/20">
+                                <td colSpan={7} className="px-8 py-6 border-b border-white/20">
                                   <div className="flex flex-col space-y-5">
                                     <div>
                                       <h4 className="text-sm font-bold text-gray-800 mb-2 flex items-center gap-2">
@@ -1570,6 +1618,18 @@ export function LeadsPage() {
                   />
                 </div>
                 <div className="space-y-1 sm:col-span-2">
+                  <label className="text-xs font-semibold text-gray-600 uppercase tracking-wider">Product</label>
+                  <SearchableSelect
+                    value={formData.productId}
+                    onChange={val => setFormData({...formData, productId: val})}
+                    options={[
+                      { value: '', label: 'Select Product...' },
+                      ...sortedProductOptions
+                    ]}
+                    placeholder="Select Product..."
+                  />
+                </div>
+                <div className="space-y-1 sm:col-span-2">
                   <label className="text-xs font-semibold text-gray-600 uppercase tracking-wider">Description</label>
                   <textarea
                     rows={3}
@@ -1613,6 +1673,7 @@ export function LeadsPage() {
       {viewOnlyLead && (
         <LeadDetailsModal
           lead={viewOnlyLead}
+          productName={getProductName(viewOnlyLead.productId || viewOnlyLead.product_id)}
           onClose={() => setViewOnlyLead(null)}
         />
       )}
