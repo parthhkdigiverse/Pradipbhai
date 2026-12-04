@@ -12,6 +12,7 @@ import { formatDate } from '../utils/dateFormatter';
 import { SearchableSelect, sortSelectOptions } from './SearchableSelect';
 import { Pagination } from './Pagination';
 import { LeadDetailsModal } from './LeadDetailsModal';
+import { QuickAddProductModal } from './QuickAddProductModal';
 
 const DEFAULT_CATEGORIES = ['Hot Lead', 'Warm Lead', 'Cold Lead'];
 const DEFAULT_SOURCES = ['Social Media', 'Referral', 'India Mart', 'Google', 'Other'];
@@ -33,6 +34,7 @@ export function LeadsPage() {
   const { leads, products, addLead, updateLead, deleteLead, convertLeadToClient, currentUser, currentUserRole, hasPermission } = useData();
   const canCreateEditLeads = hasPermission(currentUserRole, 'Create/Edit Leads');
   const canDeleteLeads = hasPermission(currentUserRole, 'Delete Leads');
+  const canManageProducts = hasPermission(currentUserRole, 'Manage Products');
   const [searchTerm, setSearchTerm] = useState('');
   
   const [filterStatus, setFilterStatus] = useState('All');
@@ -51,13 +53,20 @@ export function LeadsPage() {
     setCurrentPage(1);
   }, [searchTerm, filterStatus, filterCategory, filterSource, filterProduct, filterPriority, filterDateFrom, filterDateTo, filterHot]);
 
+  const formatProductLabel = (p: any) => {
+    if (!p) return '';
+    const hasPrice = p.price !== undefined && p.price !== null && p.price !== '' && !Number.isNaN(Number(p.price));
+    return hasPrice ? `${p.name} (₹${Number(p.price).toLocaleString('en-IN')})` : (p.name || '');
+  };
+
   const getProductName = (productId?: string | null) => {
     if (!productId) return '';
-    return products.find(p => p.id === productId)?.name || '';
+    const prod = products.find(p => p.id === productId);
+    return prod ? formatProductLabel(prod) : '';
   };
 
   const sortedProductOptions = useMemo(
-    () => sortSelectOptions(products.map(p => ({ value: p.id, label: p.name }))),
+    () => sortSelectOptions(products.map(p => ({ value: p.id, label: formatProductLabel(p) }))),
     [products]
   );
 
@@ -222,6 +231,16 @@ export function LeadsPage() {
   // Inline Row Edit State
   const [editingRowId, setEditingRowId] = useState<string | null>(null);
   const [editRowData, setEditRowData] = useState<any>(null);
+
+  // Quick Add Product Modal State
+  const [isQuickProductModalOpen, setIsQuickProductModalOpen] = useState(false);
+  const [quickProductName, setQuickProductName] = useState('');
+  const [quickProductTarget, setQuickProductTarget] = useState<'modal' | 'inline'>('modal');
+  const openQuickAddProduct = (target: 'modal' | 'inline', initialName = '') => {
+    setQuickProductTarget(target);
+    setQuickProductName(initialName);
+    setIsQuickProductModalOpen(true);
+  };
 
   // Expandable Row State
   const [expandedRowId, setExpandedRowId] = useState<string | null>(null);
@@ -500,12 +519,16 @@ export function LeadsPage() {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (isModalOpen) handleCloseModal();
+        if (isQuickProductModalOpen) {
+          setIsQuickProductModalOpen(false);
+        } else if (isModalOpen) {
+          handleCloseModal();
+        }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isModalOpen]);
+  }, [isModalOpen, isQuickProductModalOpen]);
 
   const handleSaveLead = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1162,16 +1185,18 @@ export function LeadsPage() {
                                     </select>
                                   </td>
                                   <td className="px-5 py-3">
-                                    <select
+                                    <SearchableSelect
                                       value={editRowData.productId || ''}
-                                      onChange={e => setEditRowData({...editRowData, productId: e.target.value})}
-                                      className="w-full px-2 py-1 bg-white/70 border border-primary rounded text-xs text-gray-800"
-                                    >
-                                      <option value="">Select Product...</option>
-                                      {sortedProductOptions.map(opt => (
-                                        <option key={opt.value} value={opt.value}>{opt.label}</option>
-                                      ))}
-                                    </select>
+                                      onChange={val => setEditRowData({...editRowData, productId: val})}
+                                      options={[
+                                        { value: '', label: 'Select Product...' },
+                                        ...sortedProductOptions
+                                      ]}
+                                      placeholder="Select Product..."
+                                      className="min-w-[160px]"
+                                      onCreateOption={canManageProducts ? (query) => openQuickAddProduct('inline', query) : undefined}
+                                      createOptionLabel="Add Product"
+                                    />
                                   </td>
                                   <td className="px-5 py-3">
                                     <select value={editRowData.status} onChange={e => setEditRowData({...editRowData, status: e.target.value})} className="w-full px-2 py-1 bg-white/70 border border-primary rounded text-xs text-gray-800">
@@ -1618,7 +1643,18 @@ export function LeadsPage() {
                   />
                 </div>
                 <div className="space-y-1 sm:col-span-2">
-                  <label className="text-xs font-semibold text-gray-600 uppercase tracking-wider">Product</label>
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-semibold text-gray-600 uppercase tracking-wider">Product</label>
+                    {canManageProducts && (
+                      <button
+                        type="button"
+                        onClick={() => openQuickAddProduct('modal')}
+                        className="text-xs font-semibold text-primary hover:underline flex items-center gap-1 cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" /> Add Product
+                      </button>
+                    )}
+                  </div>
                   <SearchableSelect
                     value={formData.productId}
                     onChange={val => setFormData({...formData, productId: val})}
@@ -1627,6 +1663,8 @@ export function LeadsPage() {
                       ...sortedProductOptions
                     ]}
                     placeholder="Select Product..."
+                    onCreateOption={canManageProducts ? (query) => openQuickAddProduct('modal', query) : undefined}
+                    createOptionLabel="Add Product"
                   />
                 </div>
                 <div className="space-y-1 sm:col-span-2">
@@ -1668,6 +1706,21 @@ export function LeadsPage() {
           </div>
         </div>
       )}
+
+      {/* Quick Add Product Modal */}
+      <QuickAddProductModal
+        isOpen={isQuickProductModalOpen}
+        onClose={() => setIsQuickProductModalOpen(false)}
+        initialName={quickProductName}
+        onProductCreated={(newProd) => {
+          if (quickProductTarget === 'inline') {
+            setEditRowData((prev: any) => prev ? { ...prev, productId: newProd.id } : prev);
+          } else {
+            setFormData(prev => ({ ...prev, productId: newProd.id }));
+          }
+          setIsQuickProductModalOpen(false);
+        }}
+      />
 
       {/* View-Only Lead Card Modal */}
       {viewOnlyLead && (
