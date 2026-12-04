@@ -31,6 +31,10 @@ const getStatusBadgeClasses = (status: string) => {
       return 'bg-amber-50 text-amber-700 border-amber-200';
     case 'Contacted':
       return 'bg-indigo-50 text-indigo-700 border-indigo-200';
+    case 'Follow Up':
+      return 'bg-sky-50 text-sky-700 border-sky-200';
+    case 'Not Connected':
+      return 'bg-orange-50 text-orange-700 border-orange-200';
     case 'On Hold':
       return 'bg-primary/10 text-primary border-primary/30';
     default:
