@@ -54,6 +54,7 @@ async def create_invoice(
             invoice_type=invoice_in.invoice_type,
             tax_rate=invoice_in.tax_rate,
             is_gst=bool(invoice_in.is_gst),
+            notes=invoice_in.notes,
         )
         session.add(invoice)
         await session.commit()

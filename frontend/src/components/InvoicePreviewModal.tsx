@@ -114,7 +114,8 @@ export function InvoicePreviewModal({
         tax: 0,
         total: currentInvoice.total ?? currentInvoice.subtotal ?? computedSubtotal,
         status: currentInvoice.status && currentInvoice.status !== 'Not Made' ? currentInvoice.status : 'Sent',
-        invoiceType: 'Standard'
+        invoiceType: 'Standard',
+        notes: currentInvoice.notes ?? currentInvoice.note ?? '',
       };
 
       const saved = await addInvoice(payload);
@@ -319,8 +320,12 @@ export function InvoicePreviewModal({
                 <p className="font-bold italic">Indian Rupee {numberToWords(currentInvoice.total || currentInvoice.subtotal || 0)}</p>
                 
                 <div className="mt-4">
-                  <p>Notes</p>
-                  <p>Thanks for your business.</p>
+                  <p className="font-semibold">Notes</p>
+                  <p className="whitespace-pre-wrap text-gray-800 mt-0.5">
+                    {currentInvoice.notes && String(currentInvoice.notes).trim()
+                      ? currentInvoice.notes
+                      : 'Thanks for your business.'}
+                  </p>
                 </div>
               </div>
               <div className="w-[40%]">

@@ -78,6 +78,7 @@ export function InvoicesPage() {
               dueDate: '',
               taxRate: '0',
               invoiceType: 'Standard',
+              notes: '',
             });
             setIsModalOpen(true);
           }
@@ -93,6 +94,7 @@ export function InvoicesPage() {
     dueDate: '',
     taxRate: '0',
     invoiceType: 'Standard',
+    notes: '',
   });
 
   const handleAddCustomItem = () => {
@@ -213,6 +215,7 @@ export function InvoicesPage() {
                           (inv.status || '').toLowerCase().includes(sLower) ||
                           clientName.toLowerCase().includes(sLower) ||
                           jobTitles.toLowerCase().includes(sLower) ||
+                          (inv.notes || '').toLowerCase().includes(sLower) ||
                           (inv.total && inv.total.toString().includes(sLower)) ||
                           (inv.issueDate && inv.issueDate.includes(sLower)) ||
                           (inv.dueDate && inv.dueDate.includes(sLower));
@@ -389,6 +392,7 @@ export function InvoicesPage() {
       dueDate: '',
       taxRate: '0',
       invoiceType: 'Standard',
+      notes: '',
     });
     setIsModalOpen(true);
   };
@@ -412,6 +416,7 @@ export function InvoicesPage() {
       dueDate: invoice.dueDate || '',
       taxRate: '0',
       invoiceType: 'Standard',
+      notes: invoice.notes ?? invoice.note ?? '',
     });
     setIsModalOpen(true);
   };
@@ -490,6 +495,7 @@ export function InvoicesPage() {
         total: modalSubtotal,
         invoiceType: 'Standard',
         taxRate: '0',
+        notes: formData.notes,
       });
       if (!saved) {
         toast.error('Failed to update invoice on server. Please check your permissions and connection.');
@@ -511,7 +517,8 @@ export function InvoicesPage() {
         total: modalSubtotal,
         status: 'Sent',
         invoiceType: 'Standard',
-        taxRate: '0'
+        taxRate: '0',
+        notes: formData.notes,
       };
 
       const saved = await addInvoice({
@@ -796,6 +803,11 @@ export function InvoicesPage() {
                         </div>
                       ) : (
                         <div className="text-[10px] text-gray-400 mt-0.5">Custom Invoice (0 jobs)</div>
+                      )}
+                      {invoice.notes && String(invoice.notes).trim() && (
+                        <p className="text-[11px] text-gray-500 mt-1 line-clamp-1 max-w-[260px]" title={invoice.notes}>
+                          Note: {invoice.notes}
+                        </p>
                       )}
                     </td>
                     <td className="py-4 px-6 text-right font-bold text-gray-800">
@@ -1195,6 +1207,18 @@ export function InvoicesPage() {
                     <label className="text-xs font-semibold text-gray-600 uppercase tracking-wider mb-1 block">Due Date</label>
                     <input type="date" value={formData.dueDate} onChange={e => setFormData({...formData, dueDate: e.target.value})} className="w-full px-3 py-2 bg-white/50 border border-white/60 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary/50 transition-all text-gray-800" />
                   </div>
+                </div>
+
+                {/* Note */}
+                <div>
+                  <label className="text-xs font-semibold text-gray-600 uppercase tracking-wider mb-1 block">Note</label>
+                  <textarea
+                    rows={3}
+                    value={formData.notes}
+                    onChange={e => setFormData({ ...formData, notes: e.target.value })}
+                    placeholder="Add a note for this invoice..."
+                    className="w-full px-3 py-2 bg-white/50 border border-white/60 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary/50 transition-all text-gray-800 resize-y"
+                  />
                 </div>
 
                 {/* Summary Totals */}

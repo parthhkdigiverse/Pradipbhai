@@ -1739,6 +1739,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
     taxRate: inv.tax_rate || inv.taxRate || '0',
     isGst: Boolean(inv.is_gst !== undefined ? inv.is_gst : inv.isGst),
     is_gst: Boolean(inv.is_gst !== undefined ? inv.is_gst : inv.isGst),
+    notes: inv.notes ?? inv.note ?? '',
   });
 
   // Invoices API
@@ -1756,6 +1757,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
         invoice_type: invoiceData.invoiceType,
         tax_rate: invoiceData.taxRate,
         is_gst: Boolean(invoiceData.isGst !== undefined ? invoiceData.isGst : invoiceData.is_gst),
+        notes: invoiceData.notes ?? invoiceData.note ?? '',
       };
       const data = await apiFetch(`${API_BASE_URL}/invoices`, { method: 'POST', body: JSON.stringify(payload) });
       const norm = normalizeInvoice(data);
@@ -1787,6 +1789,9 @@ export function DataProvider({ children }: { children: ReactNode }) {
       };
       if (updateData.isGst !== undefined || updateData.is_gst !== undefined) {
         payload.is_gst = Boolean(updateData.isGst !== undefined ? updateData.isGst : updateData.is_gst);
+      }
+      if (updateData.notes !== undefined || updateData.note !== undefined) {
+        payload.notes = updateData.notes ?? updateData.note ?? '';
       }
       const data = await apiFetch(`${API_BASE_URL}/invoices/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
       if (payload.is_gst !== undefined && data && data.is_gst === undefined && data.isGst === undefined) {
