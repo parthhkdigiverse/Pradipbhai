@@ -1,4 +1,5 @@
-import { useState, useMemo, useEffect, Fragment } from 'react';
+import { useState, useMemo, useEffect, useRef, Fragment } from 'react';
+import { createPortal } from 'react-dom';
 import { 
   Users, Target, Search, MoreHorizontal, Phone, Mail,
   Calendar, Plus, Flame, IndianRupee, TrendingUp, Edit, X, Trash2, Check,
@@ -457,6 +458,41 @@ export function LeadsPage() {
 
   // Action Menu State
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [actionMenuCoords, setActionMenuCoords] = useState<{ top: number; right: number; showAbove: boolean } | null>(null);
+  const actionMenuRef = useRef<HTMLDivElement>(null);
+
+  const closeActionMenu = () => {
+    setOpenMenuId(null);
+    setActionMenuCoords(null);
+  };
+
+  useEffect(() => {
+    if (!openMenuId) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        actionMenuRef.current &&
+        !actionMenuRef.current.contains(target) &&
+        !(target instanceof Element && target.closest('[data-lead-action-trigger="true"]'))
+      ) {
+        closeActionMenu();
+      }
+    };
+    const handleClose = () => closeActionMenu();
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeActionMenu();
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    window.addEventListener('scroll', handleClose, true);
+    window.addEventListener('resize', handleClose);
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      window.removeEventListener('scroll', handleClose, true);
+      window.removeEventListener('resize', handleClose);
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, [openMenuId]);
 
   const resetForm = () => {
     setFormData({
@@ -1345,33 +1381,69 @@ export function LeadsPage() {
                                       </button>
                                     )}
                                     {(canCreateEditLeads || canDeleteLeads) && (
-                                      <button 
-                                        onClick={() => setOpenMenuId(openMenuId === lead.id ? null : lead.id)}
-                                        className="p-1.5 text-gray-400 hover:text-gray-800 hover:bg-gray-100 rounded-lg transition-colors ml-1"
+                                      <button
+                                        type="button"
+                                        data-lead-action-trigger="true"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          if (openMenuId === lead.id) {
+                                            closeActionMenu();
+                                            return;
+                                          }
+                                          const rect = e.currentTarget.getBoundingClientRect();
+                                          const spaceBelow = window.innerHeight - rect.bottom;
+                                          const showAbove = spaceBelow < 110 && rect.top > 110;
+                                          setActionMenuCoords({
+                                            top: showAbove ? rect.top - 4 : rect.bottom + 4,
+                                            right: Math.max(8, window.innerWidth - rect.right),
+                                            showAbove,
+                                          });
+                                          setOpenMenuId(lead.id);
+                                        }}
+                                        className="p-1.5 text-gray-400 hover:text-gray-800 hover:bg-gray-100 rounded-lg transition-colors ml-1 cursor-pointer"
+                                        title="More actions"
                                       >
                                         <MoreHorizontal className="w-4 h-4" />
                                       </button>
                                     )}
-                                    
-                                    {openMenuId === lead.id && (canCreateEditLeads || canDeleteLeads) && (
-                                      <div className="absolute right-6 top-12 w-32 glass-panel border border-white/60 rounded-xl shadow-lg z-50 py-1 overflow-hidden">
+
+                                    {openMenuId === lead.id && actionMenuCoords && (canCreateEditLeads || canDeleteLeads) && createPortal(
+                                      <div
+                                        ref={actionMenuRef}
+                                        style={{
+                                          position: 'fixed',
+                                          top: actionMenuCoords.top,
+                                          right: actionMenuCoords.right,
+                                          transform: actionMenuCoords.showAbove ? 'translateY(-100%)' : undefined,
+                                        }}
+                                        className="w-36 bg-white/95 backdrop-blur-xl border border-gray-200/80 rounded-xl shadow-xl z-[90] py-1 overflow-hidden"
+                                      >
                                         {canCreateEditLeads && (
-                                          <button 
-                                            onClick={() => handleOpenModal(lead.id)}
-                                            className="w-full text-left px-4 py-2 text-sm text-gray-700 hover:bg-primary/10 hover:text-primary flex items-center gap-2"
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              closeActionMenu();
+                                              handleOpenModal(lead.id);
+                                            }}
+                                            className="w-full text-left px-4 py-2 text-sm text-gray-700 hover:bg-primary/10 hover:text-primary flex items-center gap-2 cursor-pointer"
                                           >
                                             <Edit className="w-4 h-4" /> Full Edit
                                           </button>
                                         )}
                                         {canDeleteLeads && (
-                                          <button 
-                                            onClick={() => handleDeleteLead(lead.id)}
-                                            className="w-full text-left px-4 py-2 text-sm text-red-600 hover:bg-red-50/50 flex items-center gap-2"
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              closeActionMenu();
+                                              handleDeleteLead(lead.id);
+                                            }}
+                                            className="w-full text-left px-4 py-2 text-sm text-red-600 hover:bg-red-50/70 flex items-center gap-2 cursor-pointer"
                                           >
                                             <Trash2 className="w-4 h-4" /> Delete
                                           </button>
                                         )}
-                                      </div>
+                                      </div>,
+                                      document.body
                                     )}
                                   </td>
                                 </>
