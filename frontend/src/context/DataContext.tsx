@@ -746,6 +746,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       email: l.email || '',
       phone: l.phone || '',
       source: l.source || 'Website',
+      product: l.product || '',
       productId: productIdVal || '',
       product_id: productIdVal || null,
       category: l.category || 'Hot Lead',

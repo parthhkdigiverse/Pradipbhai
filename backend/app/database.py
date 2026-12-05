@@ -333,6 +333,7 @@ async def init_db():
             columns = [c["name"] for c in inspector.get_columns("leads")]
             for col_name, col_type in [
                 ("description", "TEXT NULL"),
+                ("product", "VARCHAR(255) NULL"),
                 ("product_id", "VARCHAR(50) NULL"),
             ]:
                 if col_name not in columns:

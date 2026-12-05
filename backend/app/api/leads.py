@@ -50,6 +50,7 @@ async def get_leads_paginated(
                 func.lower(func.coalesce(Lead.email, "")).like(pattern),
                 func.lower(func.coalesce(Lead.phone, "")).like(pattern),
                 func.lower(func.coalesce(Lead.source, "")).like(pattern),
+                func.lower(func.coalesce(Lead.product, "")).like(pattern),
                 func.lower(func.coalesce(Lead.category, "")).like(pattern),
                 func.lower(func.coalesce(Lead.description, "")).like(pattern),
                 func.lower(func.coalesce(cast(Lead.follow_ups, Text), "")).like(pattern),
@@ -103,6 +104,7 @@ async def create_lead(
             email=lead_in.email,
             phone=lead_in.phone,
             source=lead_in.source or "Other",
+            product=(lead_in.product or "").strip() or None,
             product_id=(lead_in.product_id or "").strip() or None,
             category=lead_in.category or "Hot Lead",
             status=lead_in.status or "Lead",
@@ -139,6 +141,9 @@ async def update_lead(
         for field, val in updates.items():
             if field == "company":
                 setattr(lead, "company", (val or "").strip())
+                continue
+            if field == "product":
+                setattr(lead, "product", (val or "").strip() or None)
                 continue
             if field == "product_id":
                 setattr(lead, "product_id", (val or "").strip() or None)

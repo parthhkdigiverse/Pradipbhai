@@ -12,7 +12,6 @@ import { formatDate } from '../utils/dateFormatter';
 import { SearchableSelect, sortSelectOptions } from './SearchableSelect';
 import { Pagination } from './Pagination';
 import { LeadDetailsModal } from './LeadDetailsModal';
-import { QuickAddProductModal } from './QuickAddProductModal';
 
 const DEFAULT_CATEGORIES = ['Hot Lead', 'Warm Lead', 'Cold Lead'];
 const DEFAULT_SOURCES = ['Social Media', 'Referral', 'India Mart', 'Google', 'Other'];
@@ -34,7 +33,6 @@ export function LeadsPage() {
   const { leads, products, addLead, updateLead, deleteLead, convertLeadToClient, currentUser, currentUserRole, hasPermission } = useData();
   const canCreateEditLeads = hasPermission(currentUserRole, 'Create/Edit Leads');
   const canDeleteLeads = hasPermission(currentUserRole, 'Delete Leads');
-  const canManageProducts = hasPermission(currentUserRole, 'Manage Products');
   const [searchTerm, setSearchTerm] = useState('');
   
   const [filterStatus, setFilterStatus] = useState('All');
@@ -53,22 +51,39 @@ export function LeadsPage() {
     setCurrentPage(1);
   }, [searchTerm, filterStatus, filterCategory, filterSource, filterProduct, filterPriority, filterDateFrom, filterDateTo, filterHot]);
 
-  const formatProductLabel = (p: any) => {
+  const formatCatalogProductLabel = (p: any) => {
     if (!p) return '';
     const hasPrice = p.price !== undefined && p.price !== null && p.price !== '' && !Number.isNaN(Number(p.price));
     return hasPrice ? `${p.name} (₹${Number(p.price).toLocaleString('en-IN')})` : (p.name || '');
   };
 
-  const getProductName = (productId?: string | null) => {
-    if (!productId) return '';
-    const prod = products.find(p => p.id === productId);
-    return prod ? formatProductLabel(prod) : '';
+  const getProductName = (leadOrProductId?: any) => {
+    if (!leadOrProductId) return '';
+    if (typeof leadOrProductId === 'object') {
+      const textProd = String(leadOrProductId.product || '').trim();
+      if (textProd) return textProd;
+      const legacyId = leadOrProductId.productId || leadOrProductId.product_id;
+      if (!legacyId) return '';
+      const prod = products.find(p => p.id === legacyId);
+      return prod ? formatCatalogProductLabel(prod) : '';
+    }
+    const prod = products.find(p => p.id === leadOrProductId);
+    return prod ? formatCatalogProductLabel(prod) : String(leadOrProductId);
   };
 
-  const sortedProductOptions = useMemo(
-    () => sortSelectOptions(products.map(p => ({ value: p.id, label: formatProductLabel(p) }))),
-    [products]
-  );
+  const availableProducts = useMemo(() => {
+    const seen = new Set<string>();
+    const combined: string[] = [];
+    leads.forEach(l => {
+      const label = getProductName(l).trim();
+      const key = label.toLowerCase();
+      if (label && !seen.has(key)) {
+        seen.add(key);
+        combined.push(label);
+      }
+    });
+    return sortSelectOptions(combined.map(p => ({ value: p, label: p })));
+  }, [leads, products]);
 
   // Dynamic Lead Categories
   const [leadCategories, setLeadCategories] = useState<string[]>(() => {
@@ -232,16 +247,6 @@ export function LeadsPage() {
   const [editingRowId, setEditingRowId] = useState<string | null>(null);
   const [editRowData, setEditRowData] = useState<any>(null);
 
-  // Quick Add Product Modal State
-  const [isQuickProductModalOpen, setIsQuickProductModalOpen] = useState(false);
-  const [quickProductName, setQuickProductName] = useState('');
-  const [quickProductTarget, setQuickProductTarget] = useState<'modal' | 'inline'>('modal');
-  const openQuickAddProduct = (target: 'modal' | 'inline', initialName = '') => {
-    setQuickProductTarget(target);
-    setQuickProductName(initialName);
-    setIsQuickProductModalOpen(true);
-  };
-
   // Expandable Row State
   const [expandedRowId, setExpandedRowId] = useState<string | null>(null);
   const [quickFollowUpDate, setQuickFollowUpDate] = useState('');
@@ -384,7 +389,8 @@ export function LeadsPage() {
       email: lead.email || '',
       phone: lead.phone || '',
       source: resolveSourceOption(lead.source || ''),
-      productId: lead.productId || lead.product_id || '',
+      product: getProductName(lead),
+      productId: '',
       description: lead.description || '',
       status: lead.status === 'New' ? 'Lead' : (lead.status || 'Lead'),
     });
@@ -439,7 +445,7 @@ export function LeadsPage() {
     email: '',
     phone: '',
     source: DEFAULT_SOURCES[0],
-    productId: '',
+    product: '',
     category: 'Warm Lead',
     status: 'Lead',
     expectedIncome: '',
@@ -459,7 +465,7 @@ export function LeadsPage() {
       email: '',
       phone: '',
       source: leadSources[0] || DEFAULT_SOURCES[0],
-      productId: '',
+      product: '',
       category: 'Warm Lead',
       status: 'Lead',
       expectedIncome: '',
@@ -493,7 +499,7 @@ export function LeadsPage() {
           email: lead.email || '',
           phone: lead.phone || '',
           source: resolveSourceOption(lead.source || ''),
-          productId: lead.productId || lead.product_id || '',
+          product: getProductName(lead),
           category: lead.category || 'Warm Lead',
           status: lead.status === 'New' ? 'Lead' : (lead.status || 'Lead'),
           expectedIncome: lead.expectedIncome !== undefined && lead.expectedIncome !== null ? String(lead.expectedIncome) : '',
@@ -519,16 +525,14 @@ export function LeadsPage() {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (isQuickProductModalOpen) {
-          setIsQuickProductModalOpen(false);
-        } else if (isModalOpen) {
+        if (isModalOpen) {
           handleCloseModal();
         }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isModalOpen, isQuickProductModalOpen]);
+  }, [isModalOpen]);
 
   const handleSaveLead = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -541,7 +545,11 @@ export function LeadsPage() {
     try {
       if (editingLeadId) {
         const originalLead = leads.find(l => l.id === editingLeadId);
-        const updatedData: any = { ...formData };
+        const updatedData: any = {
+          ...formData,
+          product: formData.product.trim(),
+          productId: '',
+        };
         if (formData.followUpDate || trimmedNote) {
           updatedData.followUps = sortFollowUpsNewestFirst([
             { date: formData.followUpDate || todayIso, note: trimmedNote },
@@ -559,6 +567,8 @@ export function LeadsPage() {
       } else {
         const newLead: any = {
           ...formData,
+          product: formData.product.trim(),
+          productId: '',
           id: `lead-${Date.now()}`,
           priority: formData.isHot ? 'High' : 'Medium',
           createdByUserName: currentUser?.name || 'Admin',
@@ -607,7 +617,7 @@ export function LeadsPage() {
 
       // 2. Search Filter (null-safe)
       const searchLower = searchTerm.toLowerCase();
-      const prodName = getProductName(lead.productId || lead.product_id);
+      const prodName = getProductName(lead);
       const matchesSearch = 
         (lead.company || '').toLowerCase().includes(searchLower) ||
         (lead.contact || '').toLowerCase().includes(searchLower) ||
@@ -628,7 +638,7 @@ export function LeadsPage() {
       if (filterStatus !== 'All' && lead.status !== filterStatus) return false;
       if (filterCategory !== 'All' && lead.category !== filterCategory) return false;
       if (filterSource !== 'All' && normalizeSourceKey(lead.source) !== normalizeSourceKey(filterSource)) return false;
-      if (filterProduct !== 'All' && (lead.productId || lead.product_id || '') !== filterProduct) return false;
+      if (filterProduct !== 'All' && prodName.toLowerCase() !== filterProduct.toLowerCase()) return false;
       if (filterPriority !== 'All' && lead.priority !== filterPriority) return false;
       
       if (filterDateFrom && lead.date && new Date(lead.date) < new Date(filterDateFrom)) return false;
@@ -1072,7 +1082,7 @@ export function LeadsPage() {
                     onChange={setFilterProduct}
                     options={[
                       { value: 'All', label: 'All Products' },
-                      ...sortedProductOptions
+                      ...availableProducts
                     ]}
                   />
                 </div>
@@ -1185,17 +1195,12 @@ export function LeadsPage() {
                                     </select>
                                   </td>
                                   <td className="px-5 py-3">
-                                    <SearchableSelect
-                                      value={editRowData.productId || ''}
-                                      onChange={val => setEditRowData({...editRowData, productId: val})}
-                                      options={[
-                                        { value: '', label: 'Select Product...' },
-                                        ...sortedProductOptions
-                                      ]}
-                                      placeholder="Select Product..."
-                                      className="min-w-[160px]"
-                                      onCreateOption={canManageProducts ? (query) => openQuickAddProduct('inline', query) : undefined}
-                                      createOptionLabel="Add Product"
+                                    <input
+                                      type="text"
+                                      value={editRowData.product || ''}
+                                      onChange={e => setEditRowData({...editRowData, product: e.target.value, productId: ''})}
+                                      className="w-full px-2 py-1 bg-white/70 border border-primary rounded text-xs text-gray-800"
+                                      placeholder="Product"
                                     />
                                   </td>
                                   <td className="px-5 py-3">
@@ -1293,7 +1298,7 @@ export function LeadsPage() {
                                   </td>
                                   <td className="px-5 py-3">
                                     <span className="text-[12px] font-medium text-gray-700">
-                                      {getProductName(lead.productId || lead.product_id) || <span className="text-gray-400">—</span>}
+                                      {getProductName(lead) || <span className="text-gray-400">—</span>}
                                     </span>
                                   </td>
                                   <td className="px-5 py-3">
@@ -1643,28 +1648,13 @@ export function LeadsPage() {
                   />
                 </div>
                 <div className="space-y-1 sm:col-span-2">
-                  <div className="flex items-center justify-between">
-                    <label className="text-xs font-semibold text-gray-600 uppercase tracking-wider">Product</label>
-                    {canManageProducts && (
-                      <button
-                        type="button"
-                        onClick={() => openQuickAddProduct('modal')}
-                        className="text-xs font-semibold text-primary hover:underline flex items-center gap-1 cursor-pointer"
-                      >
-                        <Plus className="w-3 h-3" /> Add Product
-                      </button>
-                    )}
-                  </div>
-                  <SearchableSelect
-                    value={formData.productId}
-                    onChange={val => setFormData({...formData, productId: val})}
-                    options={[
-                      { value: '', label: 'Select Product...' },
-                      ...sortedProductOptions
-                    ]}
-                    placeholder="Select Product..."
-                    onCreateOption={canManageProducts ? (query) => openQuickAddProduct('modal', query) : undefined}
-                    createOptionLabel="Add Product"
+                  <label className="text-xs font-semibold text-gray-600 uppercase tracking-wider">Product</label>
+                  <input
+                    type="text"
+                    value={formData.product}
+                    onChange={e => setFormData({ ...formData, product: e.target.value })}
+                    className="w-full px-3 py-2 bg-white/50 border border-white/60 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary/50 transition-all text-gray-800"
+                    placeholder="e.g. Visiting Card, Brochure, Banner..."
                   />
                 </div>
                 <div className="space-y-1 sm:col-span-2">
@@ -1707,26 +1697,11 @@ export function LeadsPage() {
         </div>
       )}
 
-      {/* Quick Add Product Modal */}
-      <QuickAddProductModal
-        isOpen={isQuickProductModalOpen}
-        onClose={() => setIsQuickProductModalOpen(false)}
-        initialName={quickProductName}
-        onProductCreated={(newProd) => {
-          if (quickProductTarget === 'inline') {
-            setEditRowData((prev: any) => prev ? { ...prev, productId: newProd.id } : prev);
-          } else {
-            setFormData(prev => ({ ...prev, productId: newProd.id }));
-          }
-          setIsQuickProductModalOpen(false);
-        }}
-      />
-
       {/* View-Only Lead Card Modal */}
       {viewOnlyLead && (
         <LeadDetailsModal
           lead={viewOnlyLead}
-          productName={getProductName(viewOnlyLead.productId || viewOnlyLead.product_id)}
+          productName={getProductName(viewOnlyLead)}
           onClose={() => setViewOnlyLead(null)}
         />
       )}
