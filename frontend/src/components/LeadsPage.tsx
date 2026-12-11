@@ -247,6 +247,14 @@ export function LeadsPage() {
   // Inline Row Edit State
   const [editingRowId, setEditingRowId] = useState<string | null>(null);
   const [editRowData, setEditRowData] = useState<any>(null);
+  const [isSavingLead, setIsSavingLead] = useState(false);
+  const savingLeadRef = useRef(false);
+  const savingInlineRef = useRef(false);
+
+  const normalizePhoneDigits = (val?: string | null) => {
+    const digits = String(val || '').replace(/\D/g, '');
+    return digits.length > 10 ? digits.slice(-10) : digits;
+  };
 
   // Expandable Row State
   const [expandedRowId, setExpandedRowId] = useState<string | null>(null);
@@ -399,6 +407,7 @@ export function LeadsPage() {
   };
 
   const handleSaveInlineEdit = async () => {
+    if (savingInlineRef.current) return;
     if (editingRowId && editRowData) {
       const todayIso = getTodayIso();
       if (editRowData.followUpDate && editRowData.followUpDate > todayIso) {
@@ -419,11 +428,14 @@ export function LeadsPage() {
       delete updatedLead.followUpDate;
       delete updatedLead.followUpNote;
 
+      savingInlineRef.current = true;
       try {
         await updateLead(editingRowId, updatedLead);
       } catch (err: any) {
         toast.error(err?.message || 'Failed to update lead.');
         return;
+      } finally {
+        savingInlineRef.current = false;
       }
 
       // Call convertLeadToClient only when transitioning into 'Client Won'
@@ -572,12 +584,17 @@ export function LeadsPage() {
 
   const handleSaveLead = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingLeadRef.current) return;
+
     const todayIso = getTodayIso();
     const trimmedNote = formData.followUpNote.trim();
     if (formData.followUpDate && formData.followUpDate > todayIso) {
       toast.warning('Upcoming dates are not allowed for follow-ups. Please select today or a past date.');
       return;
     }
+
+    savingLeadRef.current = true;
+    setIsSavingLead(true);
     try {
       if (editingLeadId) {
         const originalLead = leads.find(l => l.id === editingLeadId);
@@ -601,6 +618,27 @@ export function LeadsPage() {
           convertLeadToClient({ ...originalLead, ...formData });
         }
       } else {
+        const normCompany = formData.company.trim().toLowerCase();
+        const normPhone = normalizePhoneDigits(formData.phone);
+        const duplicateMatch = leads.find(l => {
+          const existingCompany = String(l?.company || '').trim().toLowerCase();
+          const existingPhone = normalizePhoneDigits(l?.phone);
+          const companyMatches = Boolean(normCompany && existingCompany && existingCompany === normCompany);
+          const phoneMatches = Boolean(normPhone.length >= 7 && existingPhone.length >= 7 && existingPhone === normPhone);
+          return companyMatches || phoneMatches;
+        });
+
+        if (duplicateMatch) {
+          const matchLabel = duplicateMatch.company || duplicateMatch.contact || duplicateMatch.phone || 'this entry';
+          const ok = await confirm({
+            title: 'Possible Duplicate Lead',
+            message: `A lead already exists for "${matchLabel}"${duplicateMatch.phone ? ` (${duplicateMatch.phone})` : ''}. Create another entry anyway?`,
+            variant: 'warning',
+            confirmText: 'Create Anyway'
+          });
+          if (!ok) return;
+        }
+
         const newLead: any = {
           ...formData,
           product: formData.product.trim(),
@@ -622,6 +660,9 @@ export function LeadsPage() {
       handleCloseModal();
     } catch (err: any) {
       toast.error(err?.message || 'Failed to save lead.');
+    } finally {
+      savingLeadRef.current = false;
+      setIsSavingLead(false);
     }
   };
 
@@ -1757,11 +1798,11 @@ export function LeadsPage() {
               </div>
 
               <div className="flex items-center justify-end gap-3 pt-5 border-t border-white/40 mt-6">
-                <button type="button" onClick={handleCloseModal} className="px-4 py-2 text-sm font-semibold text-gray-600 hover:bg-white/50 rounded-xl transition-all border border-transparent hover:border-gray-200">
+                <button type="button" onClick={handleCloseModal} disabled={isSavingLead} className="px-4 py-2 text-sm font-semibold text-gray-600 hover:bg-white/50 rounded-xl transition-all border border-transparent hover:border-gray-200 disabled:opacity-50">
                   Cancel
                 </button>
-                <button type="submit" className="px-6 py-2 text-sm font-semibold text-white bg-primary hover:bg-primary rounded-xl transition-all shadow-md">
-                  {editingLeadId ? 'Save Changes' : 'Create Lead'}
+                <button type="submit" disabled={isSavingLead} className="px-6 py-2 text-sm font-semibold text-white bg-primary hover:bg-primary rounded-xl transition-all shadow-md disabled:opacity-60 disabled:cursor-not-allowed">
+                  {isSavingLead ? 'Saving...' : (editingLeadId ? 'Save Changes' : 'Create Lead')}
                 </button>
               </div>
             </form>
