@@ -7,7 +7,7 @@ const WARNING_COUNTDOWN_SECONDS = 60;
 
 export function InactivityTimeoutGuard() {
   const { inactivityTimeoutEnabled, inactivityTimeoutMinutes } = useSettings();
-  const { isPunchedIn, activeJobTracker, performAutoPunchOut, currentUserRole, fieldDuties, openPunchInModal, accessRestrictions } = useData();
+  const { isPunchedIn, activeJobTracker, performAutoPunchOut, reportActivityHeartbeat, currentUserRole, fieldDuties, openPunchInModal, accessRestrictions } = useData();
   const [showWarning, setShowWarning] = useState(false);
   const [showPunchOutNotice, setShowPunchOutNotice] = useState(false);
   const [secondsRemaining, setSecondsRemaining] = useState(WARNING_COUNTDOWN_SECONDS);
@@ -90,7 +90,8 @@ export function InactivityTimeoutGuard() {
         (window as any).electronAPI?.inactivityWarningCleared?.();
       } catch {}
     }
-  }, []);
+    void reportActivityHeartbeat(0);
+  }, [reportActivityHeartbeat]);
 
   // Continuously refresh activity timestamp when entering or exiting field/courier duty
   useEffect(() => {
@@ -214,6 +215,55 @@ export function InactivityTimeoutGuard() {
     const interval = setInterval(checkEndTimeRestrictions, 30000);
     return () => clearInterval(interval);
   }, [isPunchedIn, isFieldDutyActive, isAdmin, performAutoPunchOut, handleLogout, fieldDuties, activeJobTracker, accessRestrictions]);
+
+  // Listen for server-initiated auto punch-out (e.g. while PC was asleep, throttled, or offline)
+  useEffect(() => {
+    const onServerAutoPunchOut = () => {
+      warningActiveRef.current = false;
+      setShowWarning(false);
+      setShowPunchOutNotice(true);
+      try {
+        (window as any).electronAPI?.inactivityWarningCleared?.();
+      } catch {}
+    };
+    window.addEventListener('server_auto_punched_out', onServerAutoPunchOut);
+    return () => window.removeEventListener('server_auto_punched_out', onServerAutoPunchOut);
+  }, []);
+
+  // Periodic server heartbeat every 30s while punched in so the backend knows exact activity/disconnect time
+  useEffect(() => {
+    const isPunchedInOrActive = isPunchedIn || Boolean(activeJobTracker);
+    if (!inactivityTimeoutEnabled || isAdmin || !isPunchedInOrActive) return;
+
+    const sendHeartbeat = async () => {
+      const isAuth = localStorage.getItem('isAuthenticated') === 'true';
+      if (!isAuth) return;
+      if (isFieldDutyActive) {
+        await reportActivityHeartbeat(0);
+        return;
+      }
+      const electronAPI = (window as any).electronAPI;
+      let idleSec = latestSystemIdleSecRef.current;
+      if (electronAPI && typeof electronAPI.getSystemIdleTime === 'function') {
+        try {
+          const queried = await electronAPI.getSystemIdleTime();
+          if (typeof queried === 'number' && !Number.isNaN(queried) && queried >= 0) {
+            idleSec = queried;
+          }
+        } catch {}
+      }
+      const resolvedIdleSec = (typeof idleSec === 'number' && idleSec >= 0)
+        ? Math.floor(idleSec)
+        : Math.max(0, Math.floor((Date.now() - lastActiveRef.current) / 1000));
+      await reportActivityHeartbeat(resolvedIdleSec);
+    };
+
+    void sendHeartbeat();
+    const hbInterval = setInterval(() => {
+      void sendHeartbeat();
+    }, 30000);
+    return () => clearInterval(hbInterval);
+  }, [inactivityTimeoutEnabled, isAdmin, isPunchedIn, activeJobTracker, isFieldDutyActive, reportActivityHeartbeat]);
 
   // Periodic check loop for idle inactivity (Admins are completely exempt, and only active when user is punched in)
   useEffect(() => {

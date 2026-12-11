@@ -4,10 +4,12 @@ import uuid
 from datetime import date as dt_date, datetime, time as dt_time, timedelta, timezone
 from typing import List, Optional, Set, Tuple
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from app.database import get_db
 from app.db_utils import commit_with_handling, run_with_db_retry
+from app.inactivity import mark_staff_active
 from app.models.attendance import Attendance
 from app.models.holiday import Holiday, WorkingSunday
 from app.models.leave import LeaveRequest
@@ -317,6 +319,10 @@ async def create_attendance(
 
     created = await run_with_db_retry(db, _insert, entity="attendance record")
     await invalidate_cache(CACHE_KEY_ATT)
+    if created and created.get("staff_id") and isinstance(created.get("punches"), list) and any(
+        isinstance(p, dict) and not p.get("out") for p in created["punches"]
+    ):
+        await mark_staff_active(str(created["staff_id"]))
     return created
 
 @router.put("/{att_id}", response_model=AttendanceOut)
@@ -374,7 +380,25 @@ async def update_attendance(
         
     await commit_with_handling(db, entity="attendance record", refresh_obj=att)
     await invalidate_cache(CACHE_KEY_ATT)
+    if att.staff_id and isinstance(att.punches, list) and any(
+        isinstance(p, dict) and not p.get("out") for p in att.punches
+    ):
+        await mark_staff_active(str(att.staff_id))
     return att
+
+
+class HeartbeatPayload(BaseModel):
+    idle_sec: Optional[float] = None
+
+
+@router.post("/heartbeat")
+async def record_activity_heartbeat(
+    payload: Optional[HeartbeatPayload] = None,
+    current_user: Staff = Depends(get_current_user),
+):
+    idle_val = payload.idle_sec if payload else None
+    await mark_staff_active(str(current_user.id), idle_sec=idle_val, from_heartbeat=True)
+    return {"status": "ok"}
 
 @router.delete("/{att_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_attendance(

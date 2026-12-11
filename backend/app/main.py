@@ -56,15 +56,31 @@ async def lifespan(app: FastAPI):
                 logger.warning("Auto-absent periodic sync notice: %s", exc)
             await asyncio.sleep(900)
 
+    async def _inactivity_punchout_worker():
+        from app.inactivity import sync_server_inactivity_punch_outs
+        await asyncio.sleep(5)
+        while True:
+            try:
+                async with AsyncSessionLocal() as session:
+                    await sync_server_inactivity_punch_outs(session)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("Server inactivity punch-out sync notice: %s", exc)
+            await asyncio.sleep(60)
+
     worker_task = asyncio.create_task(_auto_absent_worker())
+    inactivity_task = asyncio.create_task(_inactivity_punchout_worker())
     try:
         yield
     finally:
-        worker_task.cancel()
-        try:
-            await worker_task
-        except asyncio.CancelledError:
-            pass
+        for task in (worker_task, inactivity_task):
+            task.cancel()
+        for task in (worker_task, inactivity_task):
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
 
 app = FastAPI(
     title="Alpha Creative CRM/ERP API",

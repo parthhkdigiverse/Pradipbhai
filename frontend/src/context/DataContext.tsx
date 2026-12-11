@@ -405,6 +405,7 @@ interface DataContextType {
   setIsPunchInModalOpen: React.Dispatch<React.SetStateAction<boolean>>;
   openPunchInModal: () => void;
   performAutoPunchOut: (overrideEndTime?: number) => Promise<void>;
+  reportActivityHeartbeat: (idleSec?: number) => Promise<void>;
   refreshApiData: () => Promise<void>;
   accessRestrictions: {
     ipWhitelist?: string[];
@@ -916,6 +917,31 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const [workLogs, setWorkLogs] = useState<any[]>(() => loadCachedData('cache_worklogs', []));
   const [unreadChatCount, setUnreadChatCount] = useState<number>(0);
   const [onlineUsers, setOnlineUsers] = useState<string[]>([]);
+  const globalWsRef = useRef<WebSocket | null>(null);
+
+  const reportActivityHeartbeat = useCallback(async (idleSec: number = 0) => {
+    const safeIdle = typeof idleSec === 'number' && !Number.isNaN(idleSec) && idleSec >= 0 ? idleSec : 0;
+    const wsConn = globalWsRef.current;
+    if (wsConn && wsConn.readyState === WebSocket.OPEN) {
+      try {
+        wsConn.send(JSON.stringify({ type: 'activity_heartbeat', idle_sec: safeIdle }));
+        return;
+      } catch {}
+    }
+    if (safeIdle >= 60) return;
+    const token = localStorage.getItem('authToken');
+    if (!token) return;
+    try {
+      await fetch(`${API_BASE_URL}/attendance/heartbeat`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({ idle_sec: safeIdle })
+      });
+    } catch {}
+  }, []);
 
   const fetchOnlineUsers = useCallback(async () => {
     const token = localStorage.getItem('authToken');
@@ -1418,6 +1444,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       let wasOpened = false;
       try {
         ws = new WebSocket(wsUrl);
+        globalWsRef.current = ws;
 
         ws.onopen = () => {
           wasOpened = true;
@@ -1434,6 +1461,14 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
             if ((data.type === 'presence_snapshot' || data.type === 'presence_update') && Array.isArray(data.onlineUsers)) {
               setOnlineUsers(data.onlineUsers);
+            }
+
+            if (data.type === 'auto_punched_out') {
+              setIsPunchedIn(false);
+              setPunchInTime(null);
+              setActiveJobTrackerState(null);
+              window.dispatchEvent(new CustomEvent('server_auto_punched_out', { detail: data }));
+              refreshApiData();
             }
 
             // Instant data sync: Refresh tables only when an actual database mutation happens
@@ -1560,6 +1595,9 @@ export function DataProvider({ children }: { children: ReactNode }) {
       clearTimeout(reconnectTimeout);
       clearInterval(fallbackTimer);
       if (ws) {
+        if (globalWsRef.current === ws) {
+          globalWsRef.current = null;
+        }
         try {
           if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
             ws.close();
@@ -1617,7 +1655,12 @@ export function DataProvider({ children }: { children: ReactNode }) {
           }
         }
       } else {
-        if (!activeJobTrackerState) {
+        const trackedJob = activeJobTrackerState ? jobs.find(j => j.id === activeJobTrackerState.jobId) : null;
+        const trackedJobStillRunning = Boolean(
+          trackedJob && (trackedJob.status === 'Progress' || trackedJob.status === 'In Progress')
+        );
+        if (!activeJobTrackerState || !trackedJobStillRunning) {
+          if (activeJobTrackerState) setActiveJobTrackerState(null);
           setIsPunchedIn(prev => prev ? false : prev);
         } else {
           setIsPunchedIn(prev => prev ? prev : true);
@@ -2996,6 +3039,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
     setIsPunchInModalOpen,
     openPunchInModal,
     performAutoPunchOut,
+    reportActivityHeartbeat,
     refreshApiData,
     accessRestrictions,
     unreadChatCount,
@@ -3007,7 +3051,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
     deletedSundayDates, leaveRequests, leaveBalances, accessRestrictions, projects, activeFilterIntent,
     isPunchedIn, punchInTime, fieldDuties, activeJobTracker, workLogs, dailyRatings,
     dailyProgressRecords, employeeEvaluations, rolePermissions, currentUserRole, currentUser,
-    isPunchInModalOpen, unreadChatCount, fetchUnreadSummaries, onlineUsers
+    isPunchInModalOpen, unreadChatCount, fetchUnreadSummaries, onlineUsers, reportActivityHeartbeat
   ]);
 
   return (

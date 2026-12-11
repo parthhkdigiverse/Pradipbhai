@@ -1,3 +1,4 @@
+import json
 import uuid
 from typing import List, Optional, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, status, Response, WebSocket, WebSocketDisconnect
@@ -7,6 +8,7 @@ from sqlalchemy import select, delete, and_, or_, update, func
 
 from app.database import get_db
 from app.db_utils import commit_with_handling, run_with_db_retry
+from app.inactivity import mark_staff_active, record_ws_disconnect
 from app.models.chat import ChatMessage
 from app.api.deps import get_current_user, resolve_user_from_token
 
@@ -121,6 +123,7 @@ async def websocket_endpoint(
 
     canon_id = str(getattr(current_user, "id", requested_id))
     await manager.connect(websocket, canon_id, aliases=user_aliases)
+    await mark_staff_active(canon_id)
     online_payload = {"type": "presence_update", "onlineUsers": manager.get_online_identifiers()}
     try:
         await websocket.send_json({"type": "presence_snapshot", "onlineUsers": online_payload["onlineUsers"]})
@@ -129,14 +132,25 @@ async def websocket_endpoint(
     await manager.broadcast(online_payload)
     try:
         while True:
-            # We just keep the connection alive, the client doesn't need to send messages via WS
-            # They use the POST API to send, which triggers push
-            await websocket.receive_text()
-            # Could process typing indicators here in the future
+            raw_msg = await websocket.receive_text()
+            if not raw_msg:
+                continue
+            try:
+                msg = json.loads(raw_msg)
+            except Exception:
+                continue
+            if isinstance(msg, dict) and msg.get("type") == "activity_heartbeat":
+                await mark_staff_active(
+                    canon_id,
+                    idle_sec=msg.get("idle_sec"),
+                    from_heartbeat=True,
+                )
     except (WebSocketDisconnect, Exception):
         pass
     finally:
         manager.disconnect(websocket, canon_id, aliases=user_aliases)
+        if not any(manager.active_connections.get(a) for a in user_aliases):
+            await record_ws_disconnect(canon_id)
         await manager.broadcast({"type": "presence_update", "onlineUsers": manager.get_online_identifiers()})
 
 
