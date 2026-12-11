@@ -245,8 +245,14 @@ export function ReportsPage({ setCurrentPage }: { setCurrentPage?: (page: string
   };
 
   const filteredJobs = useMemo(() => {
+    const q = jobSearch.trim().toLowerCase();
     return unifiedJobs.filter(job => {
-      const matchSearch = (job.title || '').toLowerCase().includes(jobSearch.toLowerCase());
+      const partyName = (clients.find(c => c.id === job.clientId)?.company || '').toLowerCase();
+      const printerName = (vendors.find(v => v.id === job.printerId)?.name || '').toLowerCase();
+      const matchSearch = !q ||
+        (job.title || '').toLowerCase().includes(q) ||
+        partyName.includes(q) ||
+        printerName.includes(q);
       const matchStatus =
         jobFilterStatus === 'All' ||
         (jobFilterStatus === 'Progress'
@@ -303,7 +309,7 @@ export function ReportsPage({ setCurrentPage }: { setCurrentPage?: (page: string
 
       return matchSearch && matchStatus && matchClient && matchStaff && matchProduct && matchBilling && matchInvoice && matchType && matchDate;
     });
-  }, [unifiedJobs, jobSearch, jobFilterStatus, jobFilterClient, jobFilterStaff, jobFilterProduct, jobFilterBilling, jobFilterInvoice, jobFilterType, jobDateFilterType, jobFilterMonth, jobStartDate, jobEndDate, jobDateFieldBasis, currentMonthStr, lastMonthStr, invoices]);
+  }, [unifiedJobs, clients, vendors, jobSearch, jobFilterStatus, jobFilterClient, jobFilterStaff, jobFilterProduct, jobFilterBilling, jobFilterInvoice, jobFilterType, jobDateFilterType, jobFilterMonth, jobStartDate, jobEndDate, jobDateFieldBasis, currentMonthStr, lastMonthStr, invoices]);
 
   // Overall Job Tracking Statistics for header cards
   const jobStats = useMemo(() => {
@@ -647,7 +653,7 @@ export function ReportsPage({ setCurrentPage }: { setCurrentPage?: (page: string
 
           {/* Advanced Filters Panel */}
           <div className="glass-panel border border-white/60 rounded-[1.5rem] shadow-sm mb-6 flex-shrink-0 bg-white/40 backdrop-blur-md overflow-hidden">
-            <div className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-gray-100/50 bg-white/20">
+            <div className="p-4 flex flex-wrap items-center justify-between gap-3 border-b border-gray-100/50 bg-white/20">
               <div className="flex items-center gap-3 flex-wrap">
                 <button id="btn-jobs-toggle-filters" onClick={() => setShowFilters(f => !f)} className="flex items-center gap-2 font-bold text-gray-800 hover:text-primary transition-colors cursor-pointer select-none">
                   <FilterX className="w-4 h-4 text-gray-500" />
@@ -735,7 +741,29 @@ export function ReportsPage({ setCurrentPage }: { setCurrentPage?: (page: string
                 </div>
               </div>
 
-              <div className="flex items-center gap-4">
+              <div className="relative flex-1 min-w-[200px] max-w-md">
+                <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+                <input
+                  id="input-jobs-search"
+                  type="text"
+                  placeholder="Search by job title, party, or printer..."
+                  value={jobSearch}
+                  onChange={(e) => setJobSearch(e.target.value)}
+                  className="w-full pl-9 pr-8 py-1.5 bg-white/70 border border-white/80 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary/50 transition-all text-gray-800 placeholder:text-gray-500 shadow-xs"
+                />
+                {jobSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setJobSearch('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-700 cursor-pointer"
+                    title="Clear search"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-4 shrink-0">
                 <div className="text-right">
                   <span className="text-xs text-gray-500 uppercase font-bold tracking-wider mr-2">Total Amount:</span>
                   <span className="text-xl font-bold text-gray-800">₹{totalFilteredJobAmount.toLocaleString()}</span>
@@ -935,17 +963,6 @@ export function ReportsPage({ setCurrentPage }: { setCurrentPage?: (page: string
                       ]}
                     />
                   </div>
-                </div>
-
-                <div className="relative">
-                  <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-500" />
-                  <input 
-                    type="text" 
-                    placeholder="Search by job title..." 
-                    value={jobSearch}
-                    onChange={(e) => setJobSearch(e.target.value)}
-                    className="w-full pl-9 pr-4 py-2 bg-white/60 border border-white/80 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary/50 transition-all text-gray-800 placeholder:text-gray-500 shadow-xs"
-                  />
                 </div>
               </div>
             </div>
