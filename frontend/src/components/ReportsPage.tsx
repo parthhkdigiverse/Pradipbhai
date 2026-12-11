@@ -39,7 +39,14 @@ export function ReportsPage({ setCurrentPage }: { setCurrentPage?: (page: string
 
     const total = parseFloat(paymentFormData.totalAmount) || 0;
     const paid = parseFloat(paymentFormData.paidAmount) || 0;
-    const status = paymentFormData.paymentStatus;
+    let status = paymentFormData.paymentStatus;
+    if (total > 0 && paid >= total) {
+      status = 'Paid';
+    } else if (paid <= 0 && status === 'Partial') {
+      status = 'Unpaid';
+    } else if (paid > 0 && paid < total && status === 'Unpaid') {
+      status = 'Partial';
+    }
     const targetIds = editingPaymentJob.pairedJobIds || [editingPaymentJob.id];
 
     for (const id of targetIds) {

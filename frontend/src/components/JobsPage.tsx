@@ -1047,6 +1047,29 @@ export function JobsPage() {
           startedAt: updatedStartedAt,
           trackedTime: finalTracked
         });
+
+        // Keep paired Des+Print counterpart billing synchronized when edited in JobsPage
+        if (existingJob && (existingJob.type === 'Des+Print' || existingJob.id.endsWith('-d') || existingJob.id.endsWith('-p'))) {
+          const eid = String(existingJob.id || '');
+          const cleanBase = (existingJob.title || '').replace(/^\[(DESIGN|PRINT)\]\s*/i, '').trim().toLowerCase();
+          const counterpart = jobs.find(other => {
+            if (!other || other.id === existingJob.id) return false;
+            const oid = String(other.id || '');
+            if (eid.endsWith('-d') && oid === eid.slice(0, -2) + '-p') return true;
+            if (eid.endsWith('-p') && oid === eid.slice(0, -2) + '-d') return true;
+            if (existingJob.delayReason && String(existingJob.delayReason) === oid) return true;
+            if (other.delayReason && String(other.delayReason) === eid) return true;
+            const oBase = (other.title || '').replace(/^\[(DESIGN|PRINT)\]\s*/i, '').trim().toLowerCase();
+            return other.clientId === existingJob.clientId && cleanBase && oBase === cleanBase && (other.type === 'Des+Print' || /^\[(DESIGN|PRINT)\]/i.test(other.title || ''));
+          });
+          if (counterpart && !isEmployee) {
+            await updateJob(counterpart.id, {
+              totalAmount: total,
+              paidAmount: paid,
+              paymentStatus: computedPaymentStatus,
+            });
+          }
+        }
         toast.success('Job updated.');
       } else {
         const creatorName = formData.createdBy?.trim() || currentUser?.name || localStorage.getItem('userName') || (currentUserRole === 'Admin' ? 'Admin' : 'Staff');

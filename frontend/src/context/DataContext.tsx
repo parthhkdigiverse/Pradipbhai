@@ -190,6 +190,38 @@ export const unifyDesPrintJobs = (jobsList: any[]): any[] => {
         const combinedJobIds = [designJob.id, printJob.id];
         const combinedTracked = (Number(designJob.trackedTime) || 0) + (Number(printJob.trackedTime) || 0);
 
+        const pTotal = Number(printJob.totalAmount) || 0;
+        const dTotal = Number(designJob.totalAmount) || 0;
+        const pPaid = Number(printJob.paidAmount) || 0;
+        const dPaid = Number(designJob.paidAmount) || 0;
+
+        let resolvedTotal = pTotal || dTotal;
+        let resolvedPaid = 0;
+        let resolvedPayStatus = printJob.paymentStatus || designJob.paymentStatus || 'Unpaid';
+
+        if (pTotal > 0 && dTotal > 0 && pTotal !== dTotal) {
+          resolvedTotal = pTotal;
+          resolvedPaid = pPaid;
+          resolvedPayStatus = printJob.paymentStatus || 'Unpaid';
+        } else if (pTotal === 0 && dTotal > 0) {
+          resolvedTotal = dTotal;
+          resolvedPaid = dPaid;
+          resolvedPayStatus = designJob.paymentStatus || 'Unpaid';
+        } else {
+          resolvedTotal = pTotal || dTotal;
+          const validPaid = [pPaid, dPaid].filter(v => resolvedTotal <= 0 || v <= resolvedTotal);
+          resolvedPaid = validPaid.length > 0 ? Math.max(...validPaid) : Math.min(pPaid || dPaid, resolvedTotal);
+          resolvedPayStatus = (printJob.paymentStatus === 'Paid' || designJob.paymentStatus === 'Paid')
+            ? 'Paid'
+            : (printJob.paymentStatus || designJob.paymentStatus || 'Unpaid');
+        }
+
+        if (resolvedTotal > 0 && resolvedPaid >= resolvedTotal) {
+          resolvedPayStatus = 'Paid';
+        } else if (resolvedPaid > 0 && resolvedPayStatus === 'Unpaid') {
+          resolvedPayStatus = 'Partial';
+        }
+
         unified.push({
           ...printJob,
           id: printJob.id,
@@ -199,9 +231,9 @@ export const unifyDesPrintJobs = (jobsList: any[]): any[] => {
           status: unifiedStatus,
           trackedTime: combinedTracked,
           // Amount is taken ONCE to avoid double counting revenue!
-          totalAmount: Number(printJob.totalAmount) || Number(designJob.totalAmount) || 0,
-          paidAmount: Math.max(Number(printJob.paidAmount) || 0, Number(designJob.paidAmount) || 0),
-          paymentStatus: (printJob.paymentStatus === 'Paid' || designJob.paymentStatus === 'Paid') ? 'Paid' : (printJob.paymentStatus || designJob.paymentStatus || 'Unpaid'),
+          totalAmount: resolvedTotal,
+          paidAmount: resolvedPaid,
+          paymentStatus: resolvedPayStatus,
           isUnifiedDesPrint: true,
           pairedJobIds: combinedJobIds,
           designJobId: designJob.id,
