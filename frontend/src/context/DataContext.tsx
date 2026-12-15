@@ -405,7 +405,7 @@ interface DataContextType {
   setIsPunchInModalOpen: React.Dispatch<React.SetStateAction<boolean>>;
   openPunchInModal: () => void;
   performAutoPunchOut: (overrideEndTime?: number) => Promise<void>;
-  reportActivityHeartbeat: (idleSec?: number) => Promise<void>;
+    reportActivityHeartbeat: (idleSec?: number) => Promise<void>;
   refreshApiData: () => Promise<void>;
   accessRestrictions: {
     ipWhitelist?: string[];

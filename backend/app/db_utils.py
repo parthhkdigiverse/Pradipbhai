@@ -1,7 +1,7 @@
 import logging
 from typing import Any, Awaitable, Callable, Iterable, Optional, TypeVar
 from fastapi import HTTPException
-from sqlalchemy.exc import DataError, DBAPIError, IntegrityError, OperationalError
+from sqlalchemy.exc import DataError, DBAPIError, IntegrityError, OperationalError, TimeoutError as SATimeoutError
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import AsyncSessionLocal
 
@@ -83,7 +83,7 @@ async def run_with_db_retry(
             status_code=400,
             detail=f"One or more {entity} fields exceed the allowed length or format.",
         ) from exc
-    except (OperationalError, DBAPIError) as exc:
+    except (OperationalError, DBAPIError, SATimeoutError) as exc:
         logger.warning("Transient DB error saving %s, retrying once: %s", entity, exc)
         await _safe_rollback(db)
         try:
@@ -103,7 +103,7 @@ async def run_with_db_retry(
                 status_code=400,
                 detail=f"One or more {entity} fields exceed the allowed length or format.",
             ) from retry_data_exc
-        except (OperationalError, DBAPIError) as retry_op_exc:
+        except (OperationalError, DBAPIError, SATimeoutError) as retry_op_exc:
             logger.exception("DB operational error on retry saving %s: %s", entity, retry_op_exc)
             raise HTTPException(
                 status_code=503,

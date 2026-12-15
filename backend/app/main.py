@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy.exc import OperationalError, SQLAlchemyError
+from sqlalchemy.exc import DBAPIError, OperationalError, SQLAlchemyError, TimeoutError as SATimeoutError
 from app.config import settings
 from app.database import init_db, AsyncSessionLocal
 from app.sync_state import get_sync_version, bump_sync_version
@@ -100,12 +100,24 @@ app.add_middleware(
 
 
 @app.exception_handler(OperationalError)
-async def sqlalchemy_operational_exception_handler(request: Request, exc: OperationalError):
+@app.exception_handler(DBAPIError)
+@app.exception_handler(SATimeoutError)
+async def sqlalchemy_operational_exception_handler(request: Request, exc: SQLAlchemyError):
     """Return structured JSON on transient database connection errors."""
-    logger.exception("Database operational error on %s %s: %s", request.method, request.url.path, exc)
+    is_transient_conn = (
+        isinstance(exc, (OperationalError, SATimeoutError))
+        or getattr(exc, "connection_invalidated", False)
+    )
+    if is_transient_conn:
+        logger.exception("Database operational/connection error on %s %s: %s", request.method, request.url.path, exc)
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "Database connection was interrupted. Please try again."},
+        )
+    logger.exception("Database error on %s %s: %s", request.method, request.url.path, exc)
     return JSONResponse(
-        status_code=503,
-        content={"detail": "Database connection was interrupted. Please try again."},
+        status_code=500,
+        content={"detail": "Database error occurred while processing the request."},
     )
 
 

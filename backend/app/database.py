@@ -55,12 +55,12 @@ logger = logging.getLogger(__name__)
 engine = create_async_engine(
     settings.DATABASE_URL,
     echo=False,
-    pool_size=3,
-    max_overflow=5,
+    pool_size=5,
+    max_overflow=10,
     pool_recycle=45,
     pool_pre_ping=True,
-    pool_timeout=15,
-    connect_args={"init_command": "SET SESSION wait_timeout=120"},
+    pool_timeout=20,
+    connect_args={"init_command": "SET SESSION wait_timeout=120", "connect_timeout": 10},
 )
 
 # ---------------------------------------------------------------------------
