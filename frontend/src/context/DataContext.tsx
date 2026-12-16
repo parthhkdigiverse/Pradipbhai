@@ -1766,14 +1766,9 @@ export function DataProvider({ children }: { children: ReactNode }) {
       const data = await apiFetch(`${API_BASE_URL}/jobs/${id}`, { method: 'PUT', body: JSON.stringify(sanitizedUpdate) });
       resultData = normalizeJob(data);
       setJobs(prev => prev.map(j => j.id === id ? resultData : j));
-    } catch {
-      setJobs(prev => prev.map(j => {
-        if (j.id === id) {
-          resultData = normalizeJob({ ...j, ...sanitizedUpdate });
-          return resultData;
-        }
-        return j;
-      }));
+    } catch (err) {
+      console.warn('[updateJob] Failed to update job via API:', err);
+      throw err;
     }
 
     // Auto-sync task into daily_progress in MySQL database if status is Under Review / Completed / Done

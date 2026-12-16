@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from app.database import get_db
-from app.db_utils import commit_with_handling, run_with_db_retry
+from app.db_utils import run_with_db_retry
 from app.models.job import Job
 from app.models.staff import Staff
 from app.schemas.job import JobCreate, JobUpdate, JobOut
@@ -37,11 +37,14 @@ async def get_jobs(db: AsyncSession = Depends(get_db)):
     if cached is not None:
         return cached
 
-    result = await db.execute(select(Job).order_by(Job.createdAt.desc(), Job.id.desc()))
-    jobs = result.scalars().all()
-    jobs_dict = [JobOut.model_validate(j).model_dump() for j in jobs]
+    async def _fetch(session: AsyncSession) -> list:
+        result = await session.execute(select(Job).order_by(Job.createdAt.desc(), Job.id.desc()))
+        jobs = result.scalars().all()
+        return [JobOut.model_validate(j).model_dump() for j in jobs]
+
+    jobs_dict = await run_with_db_retry(db, _fetch, entity="jobs")
     await set_cache(CACHE_KEY, jobs_dict, expire_seconds=120)
-    return jobs
+    return jobs_dict
 
 NON_NULL_JOB_DEFAULTS: Dict[str, Any] = {
     "type": "Designing",
@@ -111,11 +114,6 @@ async def update_job(
     db: AsyncSession = Depends(get_db),
     current_user: Staff = Depends(get_current_user),
 ):
-    result = await db.execute(select(Job).where(Job.id == job_id))
-    job = result.scalar_one_or_none()
-    if not job:
-        raise HTTPException(status_code=404, detail="Job not found")
-    
     updates = job_in.model_dump(exclude_unset=True)
     can_full_edit = is_admin_or_manager(current_user) or await check_user_permission(current_user, "Edit Job", db)
     if not can_full_edit:
@@ -134,21 +132,32 @@ async def update_job(
                 detail="Permission denied: only managers or users with Edit Job can mark a job Completed",
             )
 
-    if updates.get("status") in ["Progress", "In Progress"] and not getattr(job, "startedAt", None) and not updates.get("startedAt"):
-        updates["startedAt"] = datetime.now(timezone.utc).isoformat()
-    elif "status" in updates and updates.get("status") not in ["Progress", "In Progress"] and "startedAt" not in updates:
-        updates["startedAt"] = None
+    async def _update(session: AsyncSession) -> Dict[str, Any]:
+        result = await session.execute(select(Job).where(Job.id == job_id))
+        job = result.scalar_one_or_none()
+        if not job:
+            raise HTTPException(status_code=404, detail="Job not found")
 
-    for field, val in updates.items():
-        if field in NON_NULL_JOB_DEFAULTS:
-            default_val = NON_NULL_JOB_DEFAULTS[field]
-            if val is None or (isinstance(default_val, str) and not str(val).strip()):
-                continue
-        setattr(job, field, val)
-        
-    await commit_with_handling(db, entity="job", refresh_obj=job)
+        payload = dict(updates)
+        if payload.get("status") in ["Progress", "In Progress"] and not getattr(job, "startedAt", None) and not payload.get("startedAt"):
+            payload["startedAt"] = datetime.now(timezone.utc).isoformat()
+        elif "status" in payload and payload.get("status") not in ["Progress", "In Progress"] and "startedAt" not in payload:
+            payload["startedAt"] = None
+
+        for field, val in payload.items():
+            if field in NON_NULL_JOB_DEFAULTS:
+                default_val = NON_NULL_JOB_DEFAULTS[field]
+                if val is None or (isinstance(default_val, str) and not str(val).strip()):
+                    continue
+            setattr(job, field, val)
+
+        await session.commit()
+        await session.refresh(job)
+        return JobOut.model_validate(job).model_dump()
+
+    updated = await run_with_db_retry(db, _update, entity="job")
     await invalidate_cache("cache:jobs")
-    return job
+    return updated
 
 @router.delete("/{job_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_job(
@@ -156,12 +165,15 @@ async def delete_job(
     db: AsyncSession = Depends(get_db),
     _: Staff = Depends(require_permission("Delete Job")),
 ):
-    result = await db.execute(select(Job).where(Job.id == job_id))
-    job = result.scalar_one_or_none()
-    if not job:
-        raise HTTPException(status_code=404, detail="Job not found")
-    await db.delete(job)
-    await commit_with_handling(db, entity="job", conflict_status=409)
+    async def _delete(session: AsyncSession) -> None:
+        result = await session.execute(select(Job).where(Job.id == job_id))
+        job = result.scalar_one_or_none()
+        if not job:
+            raise HTTPException(status_code=404, detail="Job not found")
+        await session.delete(job)
+        await session.commit()
+
+    await run_with_db_retry(db, _delete, entity="job", conflict_status=409)
     await invalidate_cache("cache:jobs")
 
 import os

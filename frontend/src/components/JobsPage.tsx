@@ -1384,16 +1384,23 @@ export function JobsPage() {
     const { elapsed: extraElapsed } = await finalizeRunningSession(job, Date.now());
     const finalTracked = (job?.trackedTime || 0) + extraElapsed;
 
-    await updateJob(jobId, { status: 'Completed', trackedTime: finalTracked, startedAt: null });
+    try {
+      await updateJob(jobId, { status: 'Completed', trackedTime: finalTracked, startedAt: null });
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to mark job as Completed.');
+      return;
+    }
     if (currentUserRole !== 'Admin' && currentUserRole !== 'Manager') {
       setTimeout(() => openPunchInModal(), 200);
     }
 
-    // Wake up linked Printing jobs that were created simultaneously
-    if (job.type === 'Designing' || job.type === 'Des+Print') {
-      const linkedPrintJobs = jobs.filter(j => 
-        (j.status === 'Awaiting Design' || (j.type === 'Des+Print' && j.title.includes('[PRINT]'))) && 
-        (j.delayReason === jobId || j.id === jobId.replace(/-d$/, '-p'))
+    // Wake up linked Printing jobs only when approving the Designing job (never reset a Print job itself or an already active/completed job)
+    const isPrintJob = /\[PRINT\]/i.test(job.title || '') || jobId.endsWith('-p') || job.type === 'Printing';
+    if (!isPrintJob && (job.type === 'Designing' || job.type === 'Des+Print')) {
+      const linkedPrintJobs = jobs.filter(j =>
+        j.id !== jobId &&
+        j.status === 'Awaiting Design' &&
+        (j.delayReason === jobId || (jobId.endsWith('-d') && j.id === jobId.replace(/-d$/, '-p')))
       );
       for (const pJob of linkedPrintJobs) {
         // In Des+Print, print jobs should NOT go to 'In Progress' automatically; they stay 'Pending' ready to be sent to print
@@ -1492,13 +1499,17 @@ export function JobsPage() {
       return;
     }
 
-    if (job.status === 'Progress' || job.status === 'In Progress') {
-      const { elapsed } = await finalizeRunningSession(job, Date.now());
-      await updateJob(id, { status, trackedTime: (job.trackedTime || 0) + elapsed, startedAt: null });
-      return;
-    }
+    try {
+      if (job.status === 'Progress' || job.status === 'In Progress') {
+        const { elapsed } = await finalizeRunningSession(job, Date.now());
+        await updateJob(id, { status, trackedTime: (job.trackedTime || 0) + elapsed, startedAt: null });
+        return;
+      }
 
-    await updateJob(id, { status });
+      await updateJob(id, { status });
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to update job status.');
+    }
   };
 
   const handleSaveCompletionModal = async (e: React.FormEvent) => {
