@@ -1238,7 +1238,13 @@ export function LeadsPage() {
                         <tbody>
                           {categoryLeads.map((lead) => (
                             <Fragment key={lead.id}>
-                            <tr className="border-b border-white/20 hover:bg-white/30 transition-colors">
+                            <tr className={`border-b transition-colors ${
+                              lead.status === 'Client Lost'
+                                ? 'bg-rose-100 border-rose-200 hover:bg-rose-100/90'
+                                : lead.status === 'Client Won'
+                                ? 'bg-emerald-100 border-emerald-200 hover:bg-emerald-100/90'
+                                : 'border-white/20 hover:bg-white/30'
+                            }`}>
                               {editingRowId === lead.id ? (
                                 <>
                                   <td className="px-5 py-3">
@@ -1491,7 +1497,13 @@ export function LeadsPage() {
                               )}
                             </tr>
                             {expandedRowId === lead.id && (
-                              <tr className="bg-white/40">
+                              <tr className={
+                                lead.status === 'Client Lost'
+                                  ? 'bg-rose-100/60'
+                                  : lead.status === 'Client Won'
+                                  ? 'bg-emerald-100/60'
+                                  : 'bg-white/40'
+                              }>
                                 <td colSpan={7} className="px-8 py-6 border-b border-white/20">
                                   <div className="flex flex-col space-y-5">
                                     <div>
