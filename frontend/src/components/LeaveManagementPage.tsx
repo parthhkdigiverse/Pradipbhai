@@ -1,7 +1,8 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ClipboardList, Plus, X, CheckCircle, XCircle, Clock, Search,
-  ChevronDown, User, AlertCircle, Sliders, RotateCcw, AlertTriangle, Lock
+  ChevronDown, User, AlertCircle, Sliders, RotateCcw, AlertTriangle, Lock, Info
 } from 'lucide-react';
 import { useData } from '../context/DataContext';
 import { useSettings } from '../context/SettingsContext';
@@ -38,6 +39,60 @@ function StatusIcon({ status }: { status: LeaveStatus }) {
   if (status === 'Approved') return <CheckCircle className="w-3.5 h-3.5" />;
   if (status === 'Rejected') return <XCircle className="w-3.5 h-3.5" />;
   return <Clock className="w-3.5 h-3.5" />;
+}
+
+function ReasonWithInfo({ reason }: { reason?: string }) {
+  const [tooltipPos, setTooltipPos] = useState<{ top: number; left: number; placeBelow: boolean } | null>(null);
+  const btnRef = useRef<HTMLButtonElement | null>(null);
+  const text = (reason || '').trim();
+
+  const showTooltip = () => {
+    const rect = btnRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const placeBelow = rect.top < 140;
+    const left = Math.min(Math.max(rect.left + rect.width / 2, 150), window.innerWidth - 150);
+    const top = placeBelow ? rect.bottom + 8 : rect.top - 8;
+    setTooltipPos({ top, left, placeBelow });
+  };
+
+  const hideTooltip = () => setTooltipPos(null);
+
+  if (!text) {
+    return <span className="text-gray-400">—</span>;
+  }
+
+  return (
+    <div className="flex items-center gap-1.5 max-w-[220px]">
+      <span className="truncate">{text}</span>
+      <button
+        ref={btnRef}
+        type="button"
+        onMouseEnter={showTooltip}
+        onMouseLeave={hideTooltip}
+        onFocus={showTooltip}
+        onBlur={hideTooltip}
+        aria-label="View full leave reason"
+        className="p-0.5 rounded-full text-gray-400 hover:text-primary hover:bg-primary/10 transition-colors shrink-0 cursor-pointer"
+      >
+        <Info className="w-3.5 h-3.5" />
+      </button>
+      {tooltipPos && typeof document !== 'undefined' && createPortal(
+        <div
+          style={{
+            position: 'fixed',
+            top: tooltipPos.top,
+            left: tooltipPos.left,
+            transform: tooltipPos.placeBelow ? 'translate(-50%, 0)' : 'translate(-50%, -100%)',
+          }}
+          className="z-[9999] w-72 max-w-[90vw] bg-slate-900 text-white text-xs leading-relaxed rounded-xl shadow-xl border border-slate-700/80 px-3 py-2.5 pointer-events-none whitespace-pre-wrap break-words"
+        >
+          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">Full Leave Reason</div>
+          <div>{text}</div>
+        </div>,
+        document.body
+      )}
+    </div>
+  );
 }
 
 function calcDays(from: string, to: string) {
@@ -683,7 +738,9 @@ export function LeaveManagementPage() {
                           <td className="py-4 px-6 font-semibold text-gray-700">{formatDate(req.fromDate, dateFormat)}</td>
                           <td className="py-4 px-6 font-semibold text-gray-700">{formatDate(req.toDate, dateFormat)}</td>
                           <td className="py-4 px-6 text-center font-black text-gray-800">{getLeaveDays(req)}</td>
-                          <td className="py-4 px-6 text-gray-500 max-w-[200px] truncate cursor-help" title={req.reason}>{req.reason}</td>
+                          <td className="py-4 px-6 text-gray-500">
+                            <ReasonWithInfo reason={req.reason} />
+                          </td>
                           <td className="py-4 px-6 text-center">
                             <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold ${sc.bg} ${sc.text}`}>
                               <StatusIcon status={req.status} />
@@ -804,7 +861,9 @@ export function LeaveManagementPage() {
                             {req.fromDate === req.toDate ? formatDate(req.fromDate, dateFormat) : `${formatDate(req.fromDate, dateFormat)} → ${formatDate(req.toDate, dateFormat)}`}
                           </td>
                           <td className="py-4 px-6 text-center font-black text-gray-800">{getLeaveDays(req)}</td>
-                          <td className="py-4 px-6 text-gray-500 max-w-[200px] truncate cursor-help" title={req.reason}>{req.reason}</td>
+                          <td className="py-4 px-6 text-gray-500">
+                            <ReasonWithInfo reason={req.reason} />
+                          </td>
                           <td className="py-4 px-6 text-center">
                             <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold ${sc.bg} ${sc.text}`}>
                               <StatusIcon status={req.status} />
