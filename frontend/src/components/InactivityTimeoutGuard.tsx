@@ -1,7 +1,14 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { AlertTriangle, Clock, RefreshCw } from 'lucide-react';
+import { AlertTriangle, Clock, RefreshCw, MonitorCheck } from 'lucide-react';
 import { useSettings } from '../context/SettingsContext';
 import { useData } from '../context/DataContext';
+import type { BrowserIdlePermissionState } from '../utils/systemIdle';
+import {
+  getBrowserIdlePermissionState,
+  isBrowserIdleDetectorSupported,
+  isElectronRuntime,
+  requestBrowserIdlePermission,
+} from '../utils/systemIdle';
 
 const WARNING_COUNTDOWN_SECONDS = 60;
 
@@ -17,7 +24,12 @@ export function InactivityTimeoutGuard() {
   const isAutoLoggingOutRef = useRef<boolean>(false);
   const isAutoPunchingOutRef = useRef<boolean>(false);
   const latestSystemIdleSecRef = useRef<number | null>(null);
+  const systemIdleStartRef = useRef<number | null>(null);
+  const idleDetectorActiveRef = useRef<boolean>(false);
+  const lastIdleHeartbeatSentRef = useRef<number>(0);
   const wasFieldDutyRef = useRef<boolean>(false);
+  const [idleDetectorState, setIdleDetectorState] = useState<BrowserIdlePermissionState>('unsupported');
+  const [dismissedIdleBanner, setDismissedIdleBanner] = useState(false);
 
   const role = (currentUserRole || localStorage.getItem('userRole') || '').trim().toLowerCase();
   const isAdmin = role === 'admin';
@@ -82,6 +94,7 @@ export function InactivityTimeoutGuard() {
   const resetActivity = useCallback(() => {
     lastActiveRef.current = Date.now();
     latestSystemIdleSecRef.current = 0;
+    systemIdleStartRef.current = null;
     if (warningActiveRef.current) {
       warningActiveRef.current = false;
       setShowWarning(false);
@@ -92,6 +105,127 @@ export function InactivityTimeoutGuard() {
     }
     void reportActivityHeartbeat(0);
   }, [reportActivityHeartbeat]);
+
+  // Track Chromium IdleDetector permission state for OS-wide activity in web browsers
+  useEffect(() => {
+    if (isElectronRuntime() || !isBrowserIdleDetectorSupported()) {
+      return;
+    }
+
+    let isMounted = true;
+    let permStatus: PermissionStatus | null = null;
+    const syncPerm = async () => {
+      const state = await getBrowserIdlePermissionState();
+      if (isMounted) setIdleDetectorState(state);
+    };
+    void syncPerm();
+
+    const onCustomPermUpdate = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (detail && isMounted) setIdleDetectorState(detail);
+    };
+    window.addEventListener('system_idle_permission_updated', onCustomPermUpdate);
+
+    if (navigator.permissions && typeof navigator.permissions.query === 'function') {
+      navigator.permissions
+        .query({ name: 'idle-detection' as PermissionName })
+        .then(status => {
+          if (!isMounted) return;
+          permStatus = status;
+          status.onchange = () => {
+            if (isMounted) setIdleDetectorState(status.state as BrowserIdlePermissionState);
+          };
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      isMounted = false;
+      window.removeEventListener('system_idle_permission_updated', onCustomPermUpdate);
+      if (permStatus) permStatus.onchange = null;
+    };
+  }, []);
+
+  // OS-wide IdleDetector listener for browsers (detects activity in CorelDraw, Photoshop, other windows, etc.)
+  useEffect(() => {
+    const isPunchedInOrActive = isPunchedIn || Boolean(activeJobTracker);
+    if (
+      !inactivityTimeoutEnabled ||
+      isAdmin ||
+      !isPunchedInOrActive ||
+      isFieldDutyActive ||
+      isElectronRuntime() ||
+      idleDetectorState !== 'granted' ||
+      !isBrowserIdleDetectorSupported()
+    ) {
+      idleDetectorActiveRef.current = false;
+      systemIdleStartRef.current = null;
+      return;
+    }
+
+    const controller = new AbortController();
+    const IdleDetectorCtor = (window as any).IdleDetector;
+    const detector = new IdleDetectorCtor();
+
+    const handleIdleChange = () => {
+      const isIdle = detector.userState === 'idle' || detector.screenState === 'locked';
+      if (isIdle) {
+        if (systemIdleStartRef.current === null) {
+          systemIdleStartRef.current =
+            detector.userState === 'idle' ? Date.now() - 60000 : Date.now();
+        }
+        latestSystemIdleSecRef.current = Math.max(
+          0,
+          Math.floor((Date.now() - systemIdleStartRef.current) / 1000)
+        );
+      } else {
+        const wasIdle = systemIdleStartRef.current !== null;
+        systemIdleStartRef.current = null;
+        lastActiveRef.current = Date.now();
+        latestSystemIdleSecRef.current = 0;
+        if (warningActiveRef.current) {
+          warningActiveRef.current = false;
+          setShowWarning(false);
+          setSecondsRemaining(WARNING_COUNTDOWN_SECONDS);
+        }
+        const now = Date.now();
+        if (wasIdle || now - lastIdleHeartbeatSentRef.current >= 15000) {
+          lastIdleHeartbeatSentRef.current = now;
+          void reportActivityHeartbeat(0);
+        }
+      }
+    };
+
+    let started = false;
+    detector.addEventListener('change', handleIdleChange);
+    detector
+      .start({ threshold: 60000, signal: controller.signal })
+      .then(() => {
+        started = true;
+        idleDetectorActiveRef.current = true;
+        handleIdleChange();
+      })
+      .catch(() => {
+        idleDetectorActiveRef.current = false;
+      });
+
+    return () => {
+      controller.abort();
+      detector.removeEventListener('change', handleIdleChange);
+      if (started) {
+        idleDetectorActiveRef.current = false;
+      }
+      systemIdleStartRef.current = null;
+    };
+  }, [
+    inactivityTimeoutEnabled,
+    isAdmin,
+    isPunchedIn,
+    activeJobTracker,
+    isFieldDutyActive,
+    idleDetectorState,
+    reportActivityHeartbeat,
+  ]);
 
   // Continuously refresh activity timestamp when entering or exiting field/courier duty
   useEffect(() => {
@@ -114,13 +248,15 @@ export function InactivityTimeoutGuard() {
     }
   }, [isFieldDutyActive]);
 
-  // Listen to mouse clicks, mouse movements, keyboard presses, scroll & touch
+  // Listen to mouse clicks, mouse movements, keyboard presses, scroll & touch ONLY as browser fallback
+  // when neither Electron powerMonitor nor browser IdleDetector is providing OS-wide activity
   useEffect(() => {
     if (!inactivityTimeoutEnabled || isAdmin) return;
 
     const events = ['mousemove', 'mousedown', 'keydown', 'keypress', 'scroll', 'touchstart', 'click'];
     
     const onUserActivity = () => {
+      if (isElectronRuntime() || idleDetectorActiveRef.current) return;
       // Only reset activity timestamp if the warning modal is NOT currently showing
       if (!warningActiveRef.current) {
         lastActiveRef.current = Date.now();
@@ -230,6 +366,28 @@ export function InactivityTimeoutGuard() {
     return () => window.removeEventListener('server_auto_punched_out', onServerAutoPunchOut);
   }, []);
 
+  const resolveSystemIdleSeconds = useCallback(async (): Promise<{ idleSec: number | null; electronAPI: any }> => {
+    const electronAPI = (window as any).electronAPI;
+    let idleSec = latestSystemIdleSecRef.current;
+
+    if (electronAPI && typeof electronAPI.getSystemIdleTime === 'function') {
+      try {
+        const queried = await electronAPI.getSystemIdleTime();
+        if (typeof queried === 'number' && !Number.isNaN(queried) && queried >= 0) {
+          idleSec = queried;
+          latestSystemIdleSecRef.current = queried;
+        }
+      } catch {}
+    } else if (idleDetectorActiveRef.current) {
+      idleSec = systemIdleStartRef.current !== null
+        ? Math.max(0, Math.floor((Date.now() - systemIdleStartRef.current) / 1000))
+        : 0;
+      latestSystemIdleSecRef.current = idleSec;
+    }
+
+    return { idleSec, electronAPI };
+  }, []);
+
   // Periodic server heartbeat every 30s while punched in so the backend knows exact activity/disconnect time
   useEffect(() => {
     const isPunchedInOrActive = isPunchedIn || Boolean(activeJobTracker);
@@ -242,16 +400,7 @@ export function InactivityTimeoutGuard() {
         await reportActivityHeartbeat(0);
         return;
       }
-      const electronAPI = (window as any).electronAPI;
-      let idleSec = latestSystemIdleSecRef.current;
-      if (electronAPI && typeof electronAPI.getSystemIdleTime === 'function') {
-        try {
-          const queried = await electronAPI.getSystemIdleTime();
-          if (typeof queried === 'number' && !Number.isNaN(queried) && queried >= 0) {
-            idleSec = queried;
-          }
-        } catch {}
-      }
+      const { idleSec } = await resolveSystemIdleSeconds();
       const resolvedIdleSec = (typeof idleSec === 'number' && idleSec >= 0)
         ? Math.floor(idleSec)
         : Math.max(0, Math.floor((Date.now() - lastActiveRef.current) / 1000));
@@ -263,7 +412,7 @@ export function InactivityTimeoutGuard() {
       void sendHeartbeat();
     }, 30000);
     return () => clearInterval(hbInterval);
-  }, [inactivityTimeoutEnabled, isAdmin, isPunchedIn, activeJobTracker, isFieldDutyActive, reportActivityHeartbeat]);
+  }, [inactivityTimeoutEnabled, isAdmin, isPunchedIn, activeJobTracker, isFieldDutyActive, reportActivityHeartbeat, resolveSystemIdleSeconds]);
 
   // Periodic check loop for idle inactivity (Admins are completely exempt, and only active when user is punched in)
   useEffect(() => {
@@ -284,19 +433,7 @@ export function InactivityTimeoutGuard() {
       const currentRole = (localStorage.getItem('userRole') || currentUserRole || '').trim().toLowerCase();
       if (!isAuth || isFieldDutyActive || currentRole === 'admin') return;
 
-      const electronAPI = (window as any).electronAPI;
-      let idleSec = latestSystemIdleSecRef.current;
-
-      // Also pull directly via getSystemIdleTime if in Electron for real-time accuracy
-      if (electronAPI && typeof electronAPI.getSystemIdleTime === 'function') {
-        try {
-          const queriedIdle = await electronAPI.getSystemIdleTime();
-          if (typeof queriedIdle === 'number' && !isNaN(queriedIdle) && queriedIdle >= 0) {
-            idleSec = queriedIdle;
-            latestSystemIdleSecRef.current = queriedIdle;
-          }
-        } catch {}
-      }
+      const { idleSec, electronAPI } = await resolveSystemIdleSeconds();
 
       // If user had system keyboard or mouse activity within last 2 seconds
       if (typeof idleSec === 'number' && idleSec < 2) {
@@ -331,7 +468,7 @@ export function InactivityTimeoutGuard() {
     }, 1000);
 
     return () => clearInterval(interval);
-  }, [inactivityTimeoutEnabled, inactivityTimeoutMinutes, isFieldDutyActive, isAdmin, currentUserRole, isPunchedIn, activeJobTracker, showWarning]);
+  }, [inactivityTimeoutEnabled, inactivityTimeoutMinutes, isFieldDutyActive, isAdmin, currentUserRole, isPunchedIn, activeJobTracker, showWarning, resolveSystemIdleSeconds]);
 
   // Warning countdown timer (pure state decrement; side effect runs separately)
   useEffect(() => {
@@ -354,6 +491,36 @@ export function InactivityTimeoutGuard() {
 
   return (
     <>
+      {inactivityTimeoutEnabled && !isAdmin && (isPunchedIn || Boolean(activeJobTracker)) && !isElectronRuntime() && idleDetectorState === 'prompt' && !dismissedIdleBanner && (
+        <div className="fixed bottom-4 right-4 z-[9990] max-w-sm bg-white/95 backdrop-blur-md border border-amber-200 shadow-xl rounded-2xl p-3.5 flex items-start gap-3 animate-in fade-in slide-in-from-bottom-2 duration-200">
+          <div className="p-2 rounded-xl bg-amber-50 text-amber-600 shrink-0">
+            <MonitorCheck className="w-4 h-4" />
+          </div>
+          <div className="flex-1 min-w-0">
+            <p className="text-xs font-bold text-gray-900">Enable System-Wide Activity Tracking</p>
+            <p className="text-[11px] text-gray-600 mt-0.5 leading-snug">
+              Allow browser idle detection so working in other apps keeps your shift active.
+            </p>
+            <div className="flex items-center gap-2 mt-2">
+              <button
+                type="button"
+                onClick={() => void requestBrowserIdlePermission()}
+                className="px-3 py-1 bg-primary hover:bg-primary/90 text-white text-[11px] font-bold rounded-lg transition-colors cursor-pointer"
+              >
+                Allow System Tracking
+              </button>
+              <button
+                type="button"
+                onClick={() => setDismissedIdleBanner(true)}
+                className="px-2 py-1 text-[11px] font-semibold text-gray-500 hover:text-gray-700 cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {showWarning && !isAdmin && (
         <div data-no-esc-close="true" className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-md animate-in fade-in duration-200">
           <div className="relative glass-panel bg-white/95 border border-white shadow-2xl rounded-3xl p-6 sm:p-8 max-w-md w-full text-center overflow-hidden animate-in zoom-in-95 duration-200">
@@ -368,7 +535,7 @@ export function InactivityTimeoutGuard() {
             </h2>
 
             <p className="text-sm text-gray-600 mb-6 leading-relaxed">
-              No mouse click or keyboard activity detected for <span className="font-bold text-gray-900">{inactivityTimeoutMinutes} minutes</span>. To ensure accurate work records, you will be automatically punched out.
+              No system mouse click or keyboard activity detected for <span className="font-bold text-gray-900">{inactivityTimeoutMinutes} minutes</span>. To ensure accurate work records, you will be automatically punched out.
             </p>
 
             {/* Live Countdown Progress Ring / Box */}

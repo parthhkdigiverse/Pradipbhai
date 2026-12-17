@@ -1,5 +1,6 @@
 import { Menu, Bell, Clock, X, User, LogOut, ArrowRightLeft, AlertTriangle, Briefcase, Calendar, Sparkles, ArrowRight, MapPin, AlertCircle } from 'lucide-react';
 import { useData } from '../context/DataContext';
+import { requestBrowserIdlePermission } from '../utils/systemIdle';
 import { useSettings } from '../context/SettingsContext';
 import { useToast } from '../context/ToastContext';
 import { calculateLatePunchIn } from '../utils/attendanceUtils';
@@ -629,6 +630,9 @@ export function Header({
     if (isPunchedInOrActive) {
       await handlePunchOut();
     } else {
+      if (!isAdmin) {
+        void requestBrowserIdlePermission();
+      }
       setPunchError(null);
       setPunchPincode('');
       if (isEmployee) {

@@ -206,7 +206,7 @@ ipcMain.on('flash-frame', () => {
 
 ipcMain.handle('get-system-idle-time', () => {
   try {
-    return powerMonitor.getSystemIdleTime();
+    return getEffectiveSystemIdleSeconds();
   } catch (err) {
     console.warn('[Electron] Failed to get system idle time:', err);
     return 0;
@@ -253,15 +253,36 @@ ipcMain.on('show-desktop-notification', (_event, data) => {
   }
 });
 
-// Periodic system idle broadcaster to renderer (runs at Node.js level, immune to renderer throttling)
 let systemIdleInterval = null;
+let lockedOrSuspendedAtMs = null;
+
+function getEffectiveSystemIdleSeconds() {
+  let osIdleSec = 0;
+  try {
+    osIdleSec = powerMonitor.getSystemIdleTime() || 0;
+  } catch {
+    osIdleSec = 0;
+  }
+  if (lockedOrSuspendedAtMs) {
+    const lockIdleSec = Math.max(0, Math.floor((Date.now() - lockedOrSuspendedAtMs) / 1000));
+    if (osIdleSec < 2 && lockIdleSec > 2) {
+      // OS may briefly reset idle timer on wake/resume before real input
+      return Math.max(osIdleSec, lockIdleSec);
+    }
+    return Math.max(osIdleSec, lockIdleSec);
+  }
+  return osIdleSec;
+}
 
 function startSystemIdleBroadcaster() {
   if (systemIdleInterval) clearInterval(systemIdleInterval);
   systemIdleInterval = setInterval(() => {
     if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
       try {
-        const idleSec = powerMonitor.getSystemIdleTime();
+        const idleSec = getEffectiveSystemIdleSeconds();
+        if (lockedOrSuspendedAtMs && (powerMonitor.getSystemIdleTime() || 0) >= 2) {
+          // Keep tracking until unlocked
+        }
         mainWindow.webContents.send('system-idle-update', idleSec);
       } catch (err) {
         // powerMonitor may fail before fully ready or on unsupported desktop environments
@@ -286,6 +307,25 @@ app.whenReady().then(() => {
   });
 
   createWindow();
+
+  powerMonitor.on('lock-screen', () => {
+    if (!lockedOrSuspendedAtMs) lockedOrSuspendedAtMs = Date.now();
+  });
+  powerMonitor.on('suspend', () => {
+    if (!lockedOrSuspendedAtMs) lockedOrSuspendedAtMs = Date.now();
+  });
+  powerMonitor.on('unlock-screen', () => {
+    lockedOrSuspendedAtMs = null;
+  });
+  powerMonitor.on('resume', () => {
+    try {
+      if ((powerMonitor.getSystemIdleTime() || 0) < 2) {
+        lockedOrSuspendedAtMs = null;
+      }
+    } catch {
+      lockedOrSuspendedAtMs = null;
+    }
+  });
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
