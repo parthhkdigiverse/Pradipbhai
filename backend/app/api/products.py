@@ -5,7 +5,7 @@ from typing import List, Optional
 from pydantic import BaseModel
 
 from app.database import get_db
-from app.db_utils import commit_with_handling, run_with_db_retry
+from app.db_utils import commit_with_handling, run_read_with_db_retry, run_with_db_retry
 from app.models.product import Product
 from app.models.staff import Staff
 from app.api.deps import require_permission
@@ -43,9 +43,11 @@ class ProductOut(ProductBase):
 
 @router.get("", response_model=List[ProductOut])
 async def get_products(db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(Product))
-    products = result.scalars().all()
-    return products
+    async def _fetch(session: AsyncSession):
+        result = await session.execute(select(Product))
+        return result.scalars().all()
+
+    return await run_read_with_db_retry(db, _fetch)
 
 
 @router.post("", response_model=ProductOut, status_code=201)
@@ -54,37 +56,39 @@ async def create_product(
     db: AsyncSession = Depends(get_db),
     _: Staff = Depends(require_permission("Manage Products")),
 ):
-    existing = await db.execute(select(Product).where(Product.id == product.id))
-    if existing.scalar_one_or_none():
-        raise HTTPException(status_code=400, detail="Product ID already exists")
-    
-    # Check duplicate name + type (case-insensitive name match)
-    duplicate = await db.execute(
-        select(Product).where(
-            func.lower(Product.name) == product.name.strip().lower(),
-            Product.type == product.type
-        )
-    )
-    if duplicate.scalar_one_or_none():
-        raise HTTPException(
-            status_code=400,
-            detail=f"A product named '{product.name.strip()}' with type '{product.type}' already exists."
-        )
-
+    clean_name = product.name.strip()
     dump = product.model_dump(exclude={'estimatedTime', 'estimatedTimeUnit'})
+    dump['name'] = clean_name
     est_time = product.estimated_time if product.estimated_time is not None else product.estimatedTime
     est_unit = product.estimated_time_unit or product.estimatedTimeUnit or "Hours"
     dump['estimated_time'] = est_time
     dump['estimated_time_unit'] = est_unit
 
-    async def _insert(session: AsyncSession) -> dict:
+    async def _create(session: AsyncSession) -> dict:
+        existing = await session.execute(select(Product).where(Product.id == product.id))
+        if existing.scalar_one_or_none():
+            raise HTTPException(status_code=400, detail="Product ID already exists")
+
+        # Check duplicate name + type (case-insensitive name match)
+        duplicate = await session.execute(
+            select(Product).where(
+                func.lower(Product.name) == clean_name.lower(),
+                Product.type == product.type
+            )
+        )
+        if duplicate.scalar_one_or_none():
+            raise HTTPException(
+                status_code=400,
+                detail=f"A product named '{clean_name}' with type '{product.type}' already exists."
+            )
+
         db_product = Product(**dump)
         session.add(db_product)
         await session.commit()
         await session.refresh(db_product)
         return ProductOut.model_validate(db_product).model_dump()
 
-    return await run_with_db_retry(db, _insert, entity="product")
+    return await run_with_db_retry(db, _create, entity="product")
 
 @router.put("/{product_id}", response_model=ProductOut)
 async def update_product(

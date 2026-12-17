@@ -56,6 +56,31 @@ async def commit_with_handling(
         ) from exc
 
 
+async def run_read_with_db_retry(
+    db: AsyncSession,
+    operation: Callable[[AsyncSession], Awaitable[T]],
+) -> T:
+    """Run a DB read operation, retrying once with a fresh session on transient disconnects."""
+    try:
+        return await operation(db)
+    except HTTPException:
+        raise
+    except (OperationalError, DBAPIError, SATimeoutError) as exc:
+        logger.warning("Transient DB error on read, retrying once: %s", exc)
+        await _safe_rollback(db)
+        try:
+            async with AsyncSessionLocal() as retry_db:
+                return await operation(retry_db)
+        except HTTPException:
+            raise
+        except (OperationalError, DBAPIError, SATimeoutError) as retry_exc:
+            logger.exception("DB operational error on read retry: %s", retry_exc)
+            raise HTTPException(
+                status_code=503,
+                detail="Database connection was interrupted. Please try again.",
+            ) from retry_exc
+
+
 async def run_with_db_retry(
     db: AsyncSession,
     operation: Callable[[AsyncSession], Awaitable[T]],

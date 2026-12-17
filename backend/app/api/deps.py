@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 from app.database import get_db
+from app.db_utils import run_read_with_db_retry
 from app.config import settings
 from app.models.staff import Staff
 from app.models.permission import RolePermission
@@ -49,8 +50,11 @@ async def resolve_user_from_token(token: str, db: AsyncSession) -> Staff:
     if user_id == "super-admin":
         return SuperAdminUser()
 
-    result = await db.execute(select(Staff).where(Staff.id == user_id))
-    user = result.scalar_one_or_none()
+    async def _fetch_user(session: AsyncSession):
+        res = await session.execute(select(Staff).where(Staff.id == user_id))
+        return res.scalar_one_or_none()
+
+    user = await run_read_with_db_retry(db, _fetch_user)
     if user is None:
         raise credentials_exception
 
@@ -98,8 +102,12 @@ async def check_user_permission(user: Staff, action: str, db: AsyncSession) -> b
 
     role = (getattr(user, "role", "") or "Employee").strip() or "Employee"
     perm_id = f"perm-{role}-{action.replace(' ', '-').replace('/', '-')}"
-    res = await db.execute(select(RolePermission).where(RolePermission.id == perm_id))
-    rec = res.scalars().first()
+
+    async def _fetch_perm(session: AsyncSession):
+        res = await session.execute(select(RolePermission).where(RolePermission.id == perm_id))
+        return res.scalars().first()
+
+    rec = await run_read_with_db_retry(db, _fetch_perm)
     if rec is not None:
         return bool(rec.allowed)
 
