@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy.exc import DBAPIError, OperationalError, SQLAlchemyError, TimeoutError as SATimeoutError
+from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError, SQLAlchemyError, TimeoutError as SATimeoutError
 from app.config import settings
 from app.database import init_db, AsyncSessionLocal
 from app.sync_state import get_sync_version, bump_sync_version
@@ -100,21 +100,28 @@ app.add_middleware(
 
 
 @app.exception_handler(OperationalError)
+@app.exception_handler(InterfaceError)
 @app.exception_handler(DBAPIError)
 @app.exception_handler(SATimeoutError)
 async def sqlalchemy_operational_exception_handler(request: Request, exc: SQLAlchemyError):
     """Return structured JSON on transient database connection errors."""
+    method = getattr(request, "method", "WS")
+    path = getattr(getattr(request, "url", None), "path", "-")
     is_transient_conn = (
-        isinstance(exc, (OperationalError, SATimeoutError))
+        isinstance(exc, (OperationalError, InterfaceError, SATimeoutError))
         or getattr(exc, "connection_invalidated", False)
     )
     if is_transient_conn:
-        logger.exception("Database operational/connection error on %s %s: %s", request.method, request.url.path, exc)
+        logger.exception("Database operational/connection error on %s %s: %s", method, path, exc)
+        if not hasattr(request, "method"):
+            return None
         return JSONResponse(
             status_code=503,
             content={"detail": "Database connection was interrupted. Please try again."},
         )
-    logger.exception("Database error on %s %s: %s", request.method, request.url.path, exc)
+    logger.exception("Database error on %s %s: %s", method, path, exc)
+    if not hasattr(request, "method"):
+        return None
     return JSONResponse(
         status_code=500,
         content={"detail": "Database error occurred while processing the request."},
@@ -124,7 +131,11 @@ async def sqlalchemy_operational_exception_handler(request: Request, exc: SQLAlc
 @app.exception_handler(SQLAlchemyError)
 async def sqlalchemy_exception_handler(request: Request, exc: SQLAlchemyError):
     """Return structured JSON on unhandled SQLAlchemy errors."""
-    logger.exception("Database error on %s %s: %s", request.method, request.url.path, exc)
+    method = getattr(request, "method", "WS")
+    path = getattr(getattr(request, "url", None), "path", "-")
+    logger.exception("Database error on %s %s: %s", method, path, exc)
+    if not hasattr(request, "method"):
+        return None
     return JSONResponse(
         status_code=500,
         content={"detail": "Database error occurred while processing the request."},
@@ -134,7 +145,11 @@ async def sqlalchemy_exception_handler(request: Request, exc: SQLAlchemyError):
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception):
     """Ensure unexpected server errors return JSON detail instead of plain text."""
-    logger.exception("Unhandled error on %s %s: %s", request.method, request.url.path, exc)
+    method = getattr(request, "method", "WS")
+    path = getattr(getattr(request, "url", None), "path", "-")
+    logger.exception("Unhandled error on %s %s: %s", method, path, exc)
+    if not hasattr(request, "method"):
+        return None
     return JSONResponse(
         status_code=500,
         content={"detail": "Internal server error. Please try again."},

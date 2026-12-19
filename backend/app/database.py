@@ -92,15 +92,20 @@ class Base(DeclarativeBase):
 
 # Dependency for FastAPI endpoints
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
-    async with AsyncSessionLocal() as session:
+    session = AsyncSessionLocal()
+    try:
+        yield session
+    except Exception:
         try:
-            yield session
+            await session.rollback()
         except Exception:
-            try:
-                await session.rollback()
-            except Exception:
-                pass
-            raise
+            pass
+        raise
+    finally:
+        try:
+            await session.close()
+        except Exception:
+            pass
 
 
 # Safe database initialization (Creates missing tables, columns & initial seed data)
@@ -341,6 +346,21 @@ async def init_db():
                         sync_conn.execute(text(f"ALTER TABLE leads ADD COLUMN `{col_name}` {col_type}"))
                     except Exception as e:
                         print(f"⚠️ Column addition notice for leads.{col_name}: {e}")
+
+        if "products" in inspector.get_table_names():
+            columns = [c["name"] for c in inspector.get_columns("products")]
+            for col_name, col_type in [
+                ("description", "VARCHAR(500) NULL"),
+                ("type", "VARCHAR(100) DEFAULT 'Designing'"),
+                ("price", "FLOAT NULL"),
+                ("estimated_time", "FLOAT NULL"),
+                ("estimated_time_unit", "VARCHAR(50) DEFAULT 'Hours'"),
+            ]:
+                if col_name not in columns:
+                    try:
+                        sync_conn.execute(text(f"ALTER TABLE products ADD COLUMN `{col_name}` {col_type}"))
+                    except Exception as e:
+                        print(f"⚠️ Column addition notice for products.{col_name}: {e}")
 
     async with engine.begin() as conn:
         await conn.run_sync(check_and_create)
