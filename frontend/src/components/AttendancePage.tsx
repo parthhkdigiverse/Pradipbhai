@@ -1,9 +1,87 @@
-import { useState, useMemo, useRef } from 'react';
+import { useState, useMemo, useRef, useEffect } from 'react';
 import { Calendar, Search, CheckCircle, Check, X, User, Clock, History, AlertTriangle, Edit2, Plus, Trash2 } from 'lucide-react';
 import { useData } from '../context/DataContext';
 import { useSettings } from '../context/SettingsContext';
 import { formatDate } from '../utils/dateFormatter';
 import { SearchableSelect, sortSelectOptions } from './SearchableSelect';
+
+function parseHHMMToMinutes(raw?: string | null): number | null {
+  if (!raw) return null;
+  const text = String(raw).trim();
+  const match = text.match(/^(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$/i);
+  if (!match) return null;
+  let hour = parseInt(match[1], 10);
+  const minute = parseInt(match[2], 10);
+  const ampm = match[3]?.toUpperCase();
+  if (ampm === 'PM' && hour < 12) hour += 12;
+  if (ampm === 'AM' && hour === 12) hour = 0;
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+  return hour * 60 + minute;
+}
+
+function formatDurationHM(totalMinutes: number): string {
+  const safe = Math.max(0, Math.round(totalMinutes));
+  const hrs = Math.floor(safe / 60);
+  const mins = safe % 60;
+  if (hrs === 0) return `${mins}m`;
+  if (mins === 0) return `${hrs}h`;
+  return `${hrs}h ${mins}m`;
+}
+
+function computePresentDuration(
+  punches: any[],
+  checkIn: string,
+  checkOut: string,
+  workHours: any,
+  recordDate: string,
+  todayIso: string,
+  nowMinutes: number
+): { totalMinutes: number; hasLiveSession: boolean } | null {
+  let totalMinutes = 0;
+  let hasLiveSession = false;
+  let hasAnyValidPunch = false;
+
+  if (Array.isArray(punches) && punches.length > 0) {
+    for (const p of punches) {
+      if (!p || typeof p !== 'object') continue;
+      const inMin = parseHHMMToMinutes(p.in);
+      if (inMin === null) continue;
+      if (p.out) {
+        const outMin = parseHHMMToMinutes(p.out);
+        if (outMin !== null && outMin >= inMin) {
+          totalMinutes += outMin - inMin;
+          hasAnyValidPunch = true;
+        }
+      } else if (recordDate === todayIso) {
+        totalMinutes += Math.max(0, nowMinutes - inMin);
+        hasLiveSession = true;
+        hasAnyValidPunch = true;
+      }
+    }
+  }
+
+  if (!hasAnyValidPunch) {
+    const inMin = parseHHMMToMinutes(checkIn);
+    const outMin = parseHHMMToMinutes(checkOut);
+    if (inMin !== null && outMin !== null && outMin >= inMin) {
+      totalMinutes = outMin - inMin;
+      hasAnyValidPunch = true;
+    } else if (inMin !== null && !checkOut && recordDate === todayIso) {
+      totalMinutes = Math.max(0, nowMinutes - inMin);
+      hasLiveSession = true;
+      hasAnyValidPunch = true;
+    } else {
+      const numericHours = Number(workHours);
+      if (Number.isFinite(numericHours) && numericHours > 0) {
+        totalMinutes = Math.round(numericHours * 60);
+        hasAnyValidPunch = true;
+      }
+    }
+  }
+
+  if (!hasAnyValidPunch) return null;
+  return { totalMinutes, hasLiveSession };
+}
 
 export function AttendancePage() {
   const { dateFormat } = useSettings();
@@ -18,6 +96,60 @@ export function AttendancePage() {
   const [searchTerm, setSearchTerm] = useState('');
   const [filterStatus, setFilterStatus] = useState('All');
   const [selectedDate, setSelectedDate] = useState(new Date().toISOString().split('T')[0]);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = setInterval(() => setNowTick(Date.now()), 60000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const { todayIso, nowMinutes } = useMemo(() => {
+    const d = new Date(nowTick);
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    return {
+      todayIso: `${yyyy}-${mm}-${dd}`,
+      nowMinutes: d.getHours() * 60 + d.getMinutes(),
+    };
+  }, [nowTick]);
+
+  const renderPresentTimeBadge = (
+    punches: any[],
+    checkIn: string,
+    checkOut: string,
+    workHours: any,
+    recordDate: string
+  ) => {
+    const dur = computePresentDuration(
+      punches,
+      checkIn,
+      checkOut,
+      workHours,
+      recordDate,
+      todayIso,
+      nowMinutes
+    );
+    if (!dur) {
+      return <span className="text-gray-400 font-semibold">—</span>;
+    }
+    return (
+      <span
+        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border whitespace-nowrap ${
+          dur.hasLiveSession
+            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+            : 'bg-slate-100 text-slate-700 border-slate-200'
+        }`}
+        title={dur.hasLiveSession ? 'Includes active session up to now' : 'Total time present'}
+      >
+        <Clock className="w-3 h-3 shrink-0" />
+        {formatDurationHM(dur.totalMinutes)}
+        {dur.hasLiveSession && (
+          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+        )}
+      </span>
+    );
+  };
 
   const holidayOnSelectedDate = useMemo(() => holidays?.find(h => h.date === selectedDate), [holidays, selectedDate]);
 
@@ -78,6 +210,7 @@ export function AttendancePage() {
         status: record?.status || (holidayOnSelectedDate ? 'Holiday' : 'Unmarked'),
         checkIn: record?.checkIn || record?.check_in || '',
         checkOut: record?.checkOut || record?.check_out || '',
+        workHours: record?.workHours ?? record?.work_hours ?? 0,
         punches: record?.punches || ((record?.checkIn || record?.check_in) ? [{ in: record.checkIn || record.check_in, out: record.checkOut || record.check_out || '' }] : []),
         isLate: record?.isLate || record?.is_late || false,
         lateMinutes: record?.lateMinutes || record?.late_minutes || 0,
@@ -569,6 +702,7 @@ export function AttendancePage() {
                     <th className="py-4 px-6 text-center">First In</th>
                     <th className="py-4 px-6 text-center">Last Out</th>
                     <th className="py-4 px-6 text-center">Punch Sessions (Breaks)</th>
+                    <th className="py-4 px-6 text-center">Present Time</th>
                     <th className="py-4 px-6 text-center">Status</th>
                     <th className="py-4 px-6 text-center">Quick Action</th>
                   </tr>
@@ -657,6 +791,9 @@ export function AttendancePage() {
                           )}
                         </td>
                         <td className="py-4 px-6 text-center">
+                          {renderPresentTimeBadge(record.punches, record.checkIn, record.checkOut, record.workHours, selectedDate)}
+                        </td>
+                        <td className="py-4 px-6 text-center">
                           <div className="flex flex-col items-center justify-center gap-1">
                             <select 
                               value={record.status}
@@ -741,7 +878,7 @@ export function AttendancePage() {
                     ))
                   ) : (
                     <tr>
-                      <td colSpan={7} className="py-12 text-center text-gray-500">
+                      <td colSpan={8} className="py-12 text-center text-gray-500">
                         <div className="flex flex-col items-center justify-center">
                           <Calendar className="w-12 h-12 text-gray-300 mb-4" />
                           <p>No staff members found.</p>
@@ -865,6 +1002,7 @@ export function AttendancePage() {
                     <th className="py-4 px-6 text-center">First In</th>
                     <th className="py-4 px-6 text-center">Last Out</th>
                     <th className="py-4 px-6 text-center">Punch Sessions (Breaks)</th>
+                    <th className="py-4 px-6 text-center">Present Time</th>
                     <th className="py-4 px-6 text-center">Status</th>
                     {canManageAttendance && <th className="py-4 px-6 text-center">Action</th>}
                   </tr>
@@ -877,6 +1015,7 @@ export function AttendancePage() {
                       const dayName = isNaN(dateObj.getTime()) ? '-' : dateObj.toLocaleDateString('en-US', { weekday: 'long' });
                       const checkInVal = rec.checkIn ?? rec.check_in ?? '';
                       const checkOutVal = rec.checkOut ?? rec.check_out ?? '';
+                      const workHoursVal = rec.workHours ?? rec.work_hours ?? 0;
                       const punches = rec.punches || (checkInVal ? [{ in: checkInVal, out: checkOutVal }] : []);
 
                       return (
@@ -916,6 +1055,9 @@ export function AttendancePage() {
                             )}
                           </td>
                           <td className="py-4 px-6 text-center">
+                            {renderPresentTimeBadge(punches, checkInVal, checkOutVal, workHoursVal, rawDate)}
+                          </td>
+                          <td className="py-4 px-6 text-center">
                             <div className="flex flex-col items-center justify-center gap-1">
                               <span className={`px-2.5 py-1 rounded text-[10px] font-bold border uppercase tracking-wide inline-block ${getStatusBadge(rec.status)}`}>
                                 {rec.status}
@@ -945,7 +1087,7 @@ export function AttendancePage() {
                     })
                   ) : (
                     <tr>
-                      <td colSpan={canManageAttendance ? 7 : 6} className="py-12 text-center text-gray-500">
+                      <td colSpan={canManageAttendance ? 8 : 7} className="py-12 text-center text-gray-500">
                         <div className="flex flex-col items-center justify-center">
                           <Calendar className="w-12 h-12 text-gray-300 mb-4" />
                           <p>No attendance records found for this employee in {monthFilter}.</p>
@@ -982,6 +1124,7 @@ export function AttendancePage() {
                     <th className="py-4 px-6 text-center">First In</th>
                     <th className="py-4 px-6 text-center">Last Out</th>
                     <th className="py-4 px-6 text-center">Punch Sessions (Breaks)</th>
+                    <th className="py-4 px-6 text-center">Present Time</th>
                     <th className="py-4 px-6 text-center">Status</th>
                     {canManageAttendance && <th className="py-4 px-6 text-center">Action</th>}
                   </tr>
@@ -991,6 +1134,7 @@ export function AttendancePage() {
                     allHistoryRecords.map((rec) => {
                       const checkInVal = rec.checkIn ?? rec.check_in ?? '';
                       const checkOutVal = rec.checkOut ?? rec.check_out ?? '';
+                      const workHoursVal = rec.workHours ?? rec.work_hours ?? 0;
                       const punches = rec.punches || (checkInVal ? [{ in: checkInVal, out: checkOutVal }] : []);
 
                       return (
@@ -1033,6 +1177,9 @@ export function AttendancePage() {
                             )}
                           </td>
                           <td className="py-4 px-6 text-center">
+                            {renderPresentTimeBadge(punches, checkInVal, checkOutVal, workHoursVal, String(rec.date || '').trim())}
+                          </td>
+                          <td className="py-4 px-6 text-center">
                             <div className="flex flex-col items-center justify-center gap-1">
                               <span className={`px-2.5 py-1 rounded text-[10px] font-bold border uppercase tracking-wide inline-block ${getStatusBadge(rec.status)}`}>
                                 {rec.status}
@@ -1062,7 +1209,7 @@ export function AttendancePage() {
                     })
                   ) : (
                     <tr>
-                      <td colSpan={canManageAttendance ? 8 : 7} className="py-12 text-center text-gray-500">
+                      <td colSpan={canManageAttendance ? 9 : 8} className="py-12 text-center text-gray-500">
                         <div className="flex flex-col items-center justify-center">
                           <Calendar className="w-12 h-12 text-gray-300 mb-4" />
                           <p>No historical attendance records found matching filters.</p>
