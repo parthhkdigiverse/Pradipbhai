@@ -1,8 +1,9 @@
 import { useState, useMemo, useRef, useEffect } from 'react';
-import { Calendar, Search, CheckCircle, Check, X, User, Clock, History, AlertTriangle, Edit2, Plus, Trash2 } from 'lucide-react';
+import { Calendar, Search, CheckCircle, Check, X, User, Clock, History, AlertTriangle, Edit2, Plus, Trash2, Printer } from 'lucide-react';
 import { useData } from '../context/DataContext';
 import { useSettings } from '../context/SettingsContext';
 import { formatDate } from '../utils/dateFormatter';
+import { expandLeaveDates } from '../utils/leavePayrollUtils';
 import { SearchableSelect, sortSelectOptions } from './SearchableSelect';
 
 function parseHHMMToMinutes(raw?: string | null): number | null {
@@ -83,9 +84,31 @@ function computePresentDuration(
   return { totalMinutes, hasLiveSession };
 }
 
+const MONTH_NAMES: Record<string, string> = {
+  '01': 'January',
+  '02': 'February',
+  '03': 'March',
+  '04': 'April',
+  '05': 'May',
+  '06': 'June',
+  '07': 'July',
+  '08': 'August',
+  '09': 'September',
+  '10': 'October',
+  '11': 'November',
+  '12': 'December',
+};
+
+function toIsoDateLocal(d: Date): string {
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
 export function AttendancePage() {
   const { dateFormat } = useSettings();
-  const { staff, attendance, updateAttendance, addAttendance, currentUserRole, currentUser, holidays, hasPermission } = useData();
+  const { staff, attendance, updateAttendance, addAttendance, currentUserRole, currentUser, holidays, deletedSundayDates, leaveRequests, hasPermission } = useData();
   const canManageAttendance =
     currentUserRole === 'Admin' ||
     currentUserRole === 'Manager' ||
@@ -103,16 +126,61 @@ export function AttendancePage() {
     return () => clearInterval(timer);
   }, []);
 
-  const { todayIso, nowMinutes } = useMemo(() => {
+  const { todayIso, yesterdayIso, nowMinutes } = useMemo(() => {
     const d = new Date(nowTick);
-    const yyyy = d.getFullYear();
-    const mm = String(d.getMonth() + 1).padStart(2, '0');
-    const dd = String(d.getDate()).padStart(2, '0');
+    const prev = new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1);
     return {
-      todayIso: `${yyyy}-${mm}-${dd}`,
+      todayIso: toIsoDateLocal(d),
+      yesterdayIso: toIsoDateLocal(prev),
       nowMinutes: d.getHours() * 60 + d.getMinutes(),
     };
   }, [nowTick]);
+
+  const holidayDatesSet = useMemo(() => {
+    const set = new Set<string>();
+    (holidays || []).forEach(h => {
+      const ds = String(h?.date || '').trim().slice(0, 10);
+      if (ds) set.add(ds);
+    });
+    return set;
+  }, [holidays]);
+
+  const workingSundaysSet = useMemo(() => {
+    const set = new Set<string>();
+    (deletedSundayDates || []).forEach(d => {
+      const ds = String(d || '').trim().slice(0, 10);
+      if (ds) set.add(ds);
+    });
+    return set;
+  }, [deletedSundayDates]);
+
+  const isNonWorkingDay = (dStr: string): boolean => {
+    if (holidayDatesSet.has(dStr)) return true;
+    const parts = dStr.split('-').map(Number);
+    if (parts.length === 3) {
+      const dt = new Date(parts[0], parts[1] - 1, parts[2]);
+      if (dt.getDay() === 0 && !workingSundaysSet.has(dStr)) return true;
+    }
+    return false;
+  };
+
+  const approvedLeaveDatesByStaff = useMemo(() => {
+    const map = new Map<string, Set<string>>();
+    (leaveRequests || []).forEach((req: any) => {
+      if (req?.status !== 'Approved') return;
+      const sid = String(req.staffId || req.staff_id || '').trim();
+      const from = String(req.fromDate || req.from_date || '').trim().slice(0, 10);
+      const to = String(req.toDate || req.to_date || from).trim().slice(0, 10);
+      if (!sid || !from) return;
+      let set = map.get(sid);
+      if (!set) {
+        set = new Set<string>();
+        map.set(sid, set);
+      }
+      expandLeaveDates(from, to).forEach(d => set!.add(d));
+    });
+    return map;
+  }, [leaveRequests]);
 
   const renderPresentTimeBadge = (
     punches: any[],
@@ -202,12 +270,34 @@ export function AttendancePage() {
 
   // Merge staff with attendance for the selected date (Daily Entry View)
   const dailyAttendance = useMemo(() => {
+    const selectedIsHoliday = Boolean(holidayOnSelectedDate) || isNonWorkingDay(selectedDate);
     return displayStaff.map(emp => {
       const record = attendance.find(a => (a.staffId || a.staff_id) === emp.id && a.date === selectedDate);
+      const empJoin = String(emp.joinDate || (emp as any).join_date || '').trim().slice(0, 10);
+      const empRoleLower = String(emp.role || '').trim().toLowerCase();
+      const isLeaveToday = Boolean(approvedLeaveDatesByStaff.get(emp.id)?.has(selectedDate));
+      const shiftEndMins = parseHHMMToMinutes(emp.officeEndTime || (emp as any).office_end_time || '18:00') ?? (18 * 60);
+      const isPastShiftEndToday = selectedDate === todayIso && nowMinutes >= shiftEndMins;
+      const shouldShowAutoAbsent =
+        !record &&
+        !selectedIsHoliday &&
+        !isLeaveToday &&
+        empRoleLower !== 'admin' &&
+        (!empJoin || selectedDate >= empJoin) &&
+        (selectedDate < todayIso || isPastShiftEndToday);
+
+      const fallbackStatus = selectedIsHoliday
+        ? 'Holiday'
+        : isLeaveToday
+        ? 'Leave'
+        : shouldShowAutoAbsent
+        ? 'Absent'
+        : 'Unmarked';
+
       return {
         ...emp,
         attendanceId: record?.id || null,
-        status: record?.status || (holidayOnSelectedDate ? 'Holiday' : 'Unmarked'),
+        status: record?.status || fallbackStatus,
         checkIn: record?.checkIn || record?.check_in || '',
         checkOut: record?.checkOut || record?.check_out || '',
         workHours: record?.workHours ?? record?.work_hours ?? 0,
@@ -215,47 +305,140 @@ export function AttendancePage() {
         isLate: record?.isLate || record?.is_late || false,
         lateMinutes: record?.lateMinutes || record?.late_minutes || 0,
         penaltyAmount: record?.penaltyAmount || record?.penalty_amount || 0,
-        warningNote: record?.warningNote || record?.warning_note || ''
+        warningNote: record?.warningNote || record?.warning_note || (shouldShowAutoAbsent ? 'No punch or leave recorded' : '')
       };
     }).filter(emp => {
       const matchSearch = emp.name.toLowerCase().includes(searchTerm.toLowerCase()) || (emp.role || '').toLowerCase().includes(searchTerm.toLowerCase());
       const matchStatus = filterStatus === 'All' || emp.status === filterStatus;
       return matchSearch && matchStatus;
     });
-  }, [displayStaff, attendance, selectedDate, searchTerm, filterStatus, holidayOnSelectedDate]);
+  }, [displayStaff, attendance, selectedDate, searchTerm, filterStatus, holidayOnSelectedDate, approvedLeaveDatesByStaff, todayIso, nowMinutes, holidayDatesSet, workingSundaysSet]);
 
-  // Employee-wise history calculation
+  // Employee-wise history calculation (including missing working days as Absent / Approved Leaves)
   const employeeHistory = useMemo(() => {
-    if (!selectedStaffId) return { emp: null, records: [], summary: { Present: 0, Absent: 0, 'Half Day': 0, Leave: 0, LateCount: 0, TotalPenalties: 0 } };
+    const emptySummary = { Present: 0, Absent: 0, 'Half Day': 0, Leave: 0, LateCount: 0, TotalPenalties: 0, TotalPresentMinutes: 0 };
+    if (!selectedStaffId) return { emp: null, records: [], summary: emptySummary };
     const emp = displayStaff.find(s => s.id === selectedStaffId) || staff.find(s => s.id === selectedStaffId);
-    
-    // Filter attendance for selected staff, year & month
-    const empAttendance = attendance.filter(a => {
-      if ((a.staffId || a.staff_id) !== selectedStaffId) return false;
+    if (!emp) return { emp: null, records: [], summary: emptySummary };
+
+    const allEmpRecords = attendance.filter(a => (a.staffId || a.staff_id) === selectedStaffId);
+    const recordsByDate = new Map<string, any>();
+    allEmpRecords.forEach(a => {
+      const d = String(a.date || '').trim().slice(0, 10);
+      if (d) recordsByDate.set(d, a);
+    });
+
+    const periodStart = monthFilter && monthFilter !== 'All'
+      ? `${yearFilter}-${monthFilter}-01`
+      : `${yearFilter}-01-01`;
+    const yrNum = parseInt(yearFilter, 10);
+    const periodEnd = monthFilter && monthFilter !== 'All'
+      ? toIsoDateLocal(new Date(yrNum, parseInt(monthFilter, 10), 0))
+      : `${yearFilter}-12-31`;
+
+    const empJoin = String(emp.joinDate || (emp as any).join_date || '').trim().slice(0, 10);
+    const empLeaveDates = approvedLeaveDatesByStaff.get(emp.id) || new Set<string>();
+    const knownDates = [
+      ...allEmpRecords.map(a => String(a.date || '').trim().slice(0, 10)).filter(Boolean),
+      ...Array.from(empLeaveDates),
+    ].sort();
+    const effectiveJoin = empJoin || knownDates[0] || todayIso;
+
+    const shiftEndMins = parseHHMMToMinutes(emp.officeEndTime || (emp as any).office_end_time || '18:00') ?? (18 * 60);
+    const maxPastDate = nowMinutes >= shiftEndMins ? todayIso : yesterdayIso;
+    const rangeStart = effectiveJoin > periodStart ? effectiveJoin : periodStart;
+    const rangeEnd = maxPastDate < periodEnd ? maxPastDate : periodEnd;
+
+    const combinedPeriodRecords: any[] = allEmpRecords.filter(a => {
       if (yearFilter && !a.date.startsWith(yearFilter)) return false;
       if (monthFilter && monthFilter !== 'All') {
         const parts = a.date.split('-');
         if (parts.length >= 2 && parts[1] !== monthFilter) return false;
       }
-      if (filterStatus !== 'All' && a.status !== filterStatus) return false;
       return true;
-    }).sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+    });
 
-    const summary = { Present: 0, Absent: 0, 'Half Day': 0, Leave: 0, LateCount: 0, TotalPenalties: 0 };
-    empAttendance.forEach(a => {
-      if (summary[a.status as keyof typeof summary] !== undefined) {
-        summary[a.status as keyof typeof summary]++;
+    const empRoleLower = String(emp.role || '').trim().toLowerCase();
+    if (rangeStart && rangeEnd && rangeStart <= rangeEnd && empRoleLower !== 'admin') {
+      const sParts = rangeStart.split('-').map(Number);
+      const eParts = rangeEnd.split('-').map(Number);
+      if (sParts.length === 3 && eParts.length === 3) {
+        let cur = new Date(sParts[0], sParts[1] - 1, sParts[2]);
+        const endDt = new Date(eParts[0], eParts[1] - 1, eParts[2]);
+        while (cur <= endDt) {
+          const dStr = toIsoDateLocal(cur);
+          if (!recordsByDate.has(dStr) && !isNonWorkingDay(dStr)) {
+            if (empLeaveDates.has(dStr)) {
+              combinedPeriodRecords.push({
+                id: `virtual-leave-${emp.id}-${dStr}`,
+                staffId: emp.id,
+                staffName: emp.name,
+                date: dStr,
+                status: 'Leave',
+                checkIn: '',
+                checkOut: '',
+                workHours: 0,
+                punches: [],
+                isLate: false,
+                lateMinutes: 0,
+                penaltyAmount: 0,
+                warningNote: 'Approved Leave',
+                isVirtual: true,
+              });
+            } else {
+              combinedPeriodRecords.push({
+                id: `virtual-absent-${emp.id}-${dStr}`,
+                staffId: emp.id,
+                staffName: emp.name,
+                date: dStr,
+                status: 'Absent',
+                checkIn: '',
+                checkOut: '',
+                workHours: 0,
+                punches: [],
+                isLate: false,
+                lateMinutes: 0,
+                penaltyAmount: 0,
+                warningNote: 'No punch or leave recorded',
+                isVirtual: true,
+              });
+            }
+          }
+          cur = new Date(cur.getFullYear(), cur.getMonth(), cur.getDate() + 1);
+        }
       }
+    }
+
+    combinedPeriodRecords.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+
+    const summary = { ...emptySummary };
+    combinedPeriodRecords.forEach(a => {
+      if (a.status === 'Present') summary.Present++;
+      else if (a.status === 'Absent') summary.Absent++;
+      else if (a.status === 'Half Day') summary['Half Day']++;
+      else if (a.status === 'Leave') summary.Leave++;
       if (a.isLate || a.is_late || (a.lateMinutes && a.lateMinutes > 0)) {
         summary.LateCount++;
       }
       if (a.penaltyAmount || a.penalty_amount) {
         summary.TotalPenalties += (a.penaltyAmount || a.penalty_amount || 0);
       }
+      const cIn = a.checkIn ?? a.check_in ?? '';
+      const cOut = a.checkOut ?? a.check_out ?? '';
+      const wHrs = a.workHours ?? a.work_hours ?? 0;
+      const pList = a.punches || (cIn ? [{ in: cIn, out: cOut }] : []);
+      const dur = computePresentDuration(pList, cIn, cOut, wHrs, String(a.date || '').trim().slice(0, 10), todayIso, nowMinutes);
+      if (dur) {
+        summary.TotalPresentMinutes += dur.totalMinutes;
+      }
     });
 
-    return { emp, records: empAttendance, summary };
-  }, [selectedStaffId, yearFilter, monthFilter, attendance, displayStaff, staff, filterStatus]);
+    const filteredRecords = filterStatus === 'All'
+      ? combinedPeriodRecords
+      : combinedPeriodRecords.filter(a => a.status === filterStatus);
+
+    return { emp, records: filteredRecords, summary };
+  }, [selectedStaffId, yearFilter, monthFilter, attendance, displayStaff, staff, filterStatus, approvedLeaveDatesByStaff, todayIso, yesterdayIso, nowMinutes, holidayDatesSet, workingSundaysSet]);
 
   // General History View records
   const allHistoryRecords = useMemo(() => {
@@ -353,7 +536,7 @@ export function AttendancePage() {
     const resolvedStatus = rec?.status && rec.status !== 'Unmarked' ? rec.status : 'Present';
 
     return {
-      id: rec?.id,
+      id: rec?.isVirtual ? undefined : rec?.id,
       staffId,
       staffName,
       date: dateVal,
@@ -985,12 +1168,141 @@ export function AttendancePage() {
 
           {/* Employee Attendance History Table */}
           <div className="glass-panel border border-white/60 rounded-[2rem] shadow-sm overflow-hidden flex flex-col flex-1 bg-white/40 backdrop-blur-md">
-            <div className="p-4 border-b border-gray-100 bg-white/30 flex items-center justify-between">
+            <div className="p-4 border-b border-gray-100 bg-white/30 flex flex-wrap items-center justify-between gap-3">
               <h3 className="font-bold text-gray-800 flex items-center gap-2">
                 <Clock className="w-4 h-4 text-primary" />
-                Attendance Records for {employeeHistory.emp?.name} ({yearFilter} - {monthFilter === 'All' ? 'All Months' : monthFilter})
+                Attendance Records for {employeeHistory.emp?.name} ({yearFilter} - {monthFilter === 'All' ? 'All Months' : (MONTH_NAMES[monthFilter] || monthFilter)})
               </h3>
-              <span className="text-xs text-gray-500 font-semibold">Total Logs: {employeeHistory.records.length}</span>
+              <div className="flex items-center gap-3">
+                <span className="text-xs text-gray-500 font-semibold">Total Logs: {employeeHistory.records.length}</span>
+                {employeeHistory.emp && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const emp = employeeHistory.emp!;
+                      const esc = (v: any) =>
+                        String(v ?? '')
+                          .replace(/&/g, '&amp;')
+                          .replace(/</g, '&lt;')
+                          .replace(/>/g, '&gt;')
+                          .replace(/"/g, '&quot;');
+                      const periodLabel = monthFilter === 'All'
+                        ? `All Months ${yearFilter}`
+                        : `${MONTH_NAMES[monthFilter] || monthFilter} ${yearFilter}`;
+                      const totalTimeStr = formatDurationHM(employeeHistory.summary.TotalPresentMinutes || 0);
+                      const statusColors = (st: string) => {
+                        if (st === 'Present') return 'background:#dcfce7;color:#15803d;border:1px solid #bbf7d0;';
+                        if (st === 'Absent') return 'background:#ffe4e6;color:#be123c;border:1px solid #fecdd3;';
+                        if (st === 'Half Day') return 'background:#fef3c7;color:#b45309;border:1px solid #fde68a;';
+                        if (st === 'Leave') return 'background:#e0f2fe;color:#0369a1;border:1px solid #bae6fd;';
+                        if (st === 'Holiday') return 'background:#ede9fe;color:#6d28d9;border:1px solid #ddd6fe;';
+                        return 'background:#f3f4f6;color:#4b5563;border:1px solid #e5e7eb;';
+                      };
+
+                      const rowsHtml = employeeHistory.records.map(rec => {
+                        const rawDate = String(rec.date || '').trim();
+                        const dateObj = new Date(/^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? `${rawDate}T00:00:00` : rawDate);
+                        const dayName = isNaN(dateObj.getTime()) ? '-' : dateObj.toLocaleDateString('en-US', { weekday: 'short' });
+                        const cIn = rec.checkIn ?? rec.check_in ?? '';
+                        const cOut = rec.checkOut ?? rec.check_out ?? '';
+                        const wHrs = rec.workHours ?? rec.work_hours ?? 0;
+                        const punches = rec.punches || (cIn ? [{ in: cIn, out: cOut }] : []);
+                        const sessionsText = punches.length > 0
+                          ? punches.map((p: any) => `${p.in || '--:--'} - ${p.out || 'Active'}`).join(', ')
+                          : 'No punches';
+                        const dur = computePresentDuration(punches, cIn, cOut, wHrs, rawDate, todayIso, nowMinutes);
+                        const presentStr = dur ? formatDurationHM(dur.totalMinutes) : '—';
+                        const lateMins = rec.lateMinutes || rec.late_minutes || 0;
+                        const rowBg = rec.status === 'Absent' ? 'background:#fff1f2;' : '';
+
+                        return `<tr style="${rowBg}">
+                          <td><b>${esc(formatDate(rec.date, dateFormat))}</b></td>
+                          <td>${esc(dayName)}</td>
+                          <td class="c">${esc(cIn || '--:--')}</td>
+                          <td class="c">${esc(cOut || '--:--')}</td>
+                          <td style="font-family:monospace;font-size:11px;">${esc(sessionsText)}</td>
+                          <td class="c"><b>${esc(presentStr)}</b></td>
+                          <td class="c">
+                            <span class="badge" style="${statusColors(rec.status)}">${esc(rec.status)}</span>
+                            ${(rec.isLate || rec.is_late || lateMins > 0) ? `<div class="late">Late (${esc(lateMins)}m)</div>` : ''}
+                          </td>
+                        </tr>`;
+                      }).join('');
+
+                      const html = `<!doctype html><html><head><meta charset="utf-8" /><title>Attendance Report - ${esc(emp.name)} (${esc(periodLabel)})</title>
+                        <style>
+                          * { box-sizing: border-box; }
+                          body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; padding: 28px; color: #111827; margin: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+                          .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #e5e7eb; padding-bottom: 14px; margin-bottom: 16px; }
+                          h1 { font-size: 20px; margin: 0 0 4px; }
+                          .sub { color: #6b7280; font-size: 12px; font-weight: 600; }
+                          .meta { text-align: right; font-size: 11px; color: #6b7280; }
+                          .stats { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin-bottom: 18px; }
+                          .stat { background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 8px; padding: 8px 6px; text-align: center; }
+                          .stat b { display: block; font-size: 16px; margin-bottom: 2px; }
+                          .stat span { font-size: 9px; text-transform: uppercase; letter-spacing: .04em; color: #6b7280; font-weight: 700; }
+                          table { width: 100%; border-collapse: collapse; font-size: 12px; }
+                          th, td { padding: 8px 9px; border-bottom: 1px solid #e5e7eb; text-align: left; }
+                          th { background: #f3f4f6; font-size: 10px; text-transform: uppercase; letter-spacing: .05em; color: #4b5563; }
+                          .c { text-align: center; white-space: nowrap; }
+                          .badge { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 10px; font-weight: 700; text-transform: uppercase; }
+                          .late { font-size: 9px; color: #b45309; font-weight: 700; margin-top: 2px; }
+                          @media print { body { padding: 12px; } tr { page-break-inside: avoid; } }
+                        </style></head><body>
+                        <div class="header">
+                          <div>
+                            <h1>${esc(emp.name)} — Attendance Report</h1>
+                            <div class="sub">${esc(emp.role || 'Staff')}${emp.department ? ` • ${esc(emp.department)}` : ''} • ${esc(periodLabel)}${filterStatus !== 'All' ? ` • Filter: ${esc(filterStatus)}` : ''}</div>
+                          </div>
+                          <div class="meta">
+                            <div>Generated: ${esc(formatDate(todayIso, dateFormat))}</div>
+                            <div>Total Logs: ${employeeHistory.records.length}</div>
+                          </div>
+                        </div>
+                        <div class="stats">
+                          <div class="stat"><b style="color:#047857">${employeeHistory.summary.Present}</b><span>Present</span></div>
+                          <div class="stat"><b style="color:#be123c">${employeeHistory.summary.Absent}</b><span>Absent</span></div>
+                          <div class="stat"><b style="color:#b45309">${employeeHistory.summary['Half Day']}</b><span>Half Day</span></div>
+                          <div class="stat"><b style="color:#0369a1">${employeeHistory.summary.Leave}</b><span>Leave</span></div>
+                          <div class="stat"><b style="color:#d97706">${employeeHistory.summary.LateCount}</b><span>Late Ins</span></div>
+                          <div class="stat"><b style="color:#111827">${esc(totalTimeStr)}</b><span>Present Time</span></div>
+                        </div>
+                        <table>
+                          <thead>
+                            <tr>
+                              <th>Date</th>
+                              <th>Day</th>
+                              <th class="c">First In</th>
+                              <th class="c">Last Out</th>
+                              <th>Punch Sessions</th>
+                              <th class="c">Present Time</th>
+                              <th class="c">Status</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            ${rowsHtml || '<tr><td colspan="7" class="c" style="padding:20px;color:#6b7280;">No attendance records found.</td></tr>'}
+                          </tbody>
+                        </table>
+                        </body></html>`;
+
+                      const printWin = window.open('', '_blank', 'width=960,height=920');
+                      if (printWin) {
+                        printWin.document.open();
+                        printWin.document.write(html);
+                        printWin.document.close();
+                        printWin.focus();
+                        setTimeout(() => { printWin.print(); }, 250);
+                      } else {
+                        window.print();
+                      }
+                    }}
+                    className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-sm transition-colors flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    Print / Export PDF
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="overflow-x-auto flex-1 p-1">
