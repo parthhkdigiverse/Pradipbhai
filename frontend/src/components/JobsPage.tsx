@@ -1841,6 +1841,22 @@ export function JobsPage() {
               <span>Filter Jobs</span>
               <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-200 ${showFilters ? 'rotate-180' : ''}`} />
             </button>
+
+            {/* Direct Job Type Filter */}
+            <div className="w-40 shrink-0" title="Filter by Job Type">
+              <SearchableSelect
+                value={filterType}
+                onChange={setFilterType}
+                options={[
+                  { value: 'All', label: 'All Types' },
+                  { value: 'Designing', label: 'Designing' },
+                  { value: 'Printing', label: 'Printing' },
+                  { value: 'Des+Print', label: 'Des+Print' },
+                  { value: 'Only Designing', label: 'Designing Only' },
+                  { value: 'Only Printing', label: 'Printing Only' }
+                ]}
+              />
+            </div>
           </div>
 
           {/* Right: Active Filters & Clear Filter */}
@@ -1978,21 +1994,6 @@ export function JobsPage() {
               />
             </div>
           )}
-          <div>
-            <label className="text-[10px] font-semibold text-gray-500 uppercase tracking-wider mb-1 block">Job Type</label>
-            <SearchableSelect
-              value={filterType}
-              onChange={setFilterType}
-              options={[
-                { value: 'All', label: 'All Types' },
-                { value: 'Designing', label: 'Designing' },
-                { value: 'Printing', label: 'Printing' },
-                { value: 'Des+Print', label: 'Des+Print' },
-                { value: 'Only Designing', label: 'Designing Only' },
-                { value: 'Only Printing', label: 'Printing Only' }
-              ]}
-            />
-          </div>
           <div>
             <label className="text-[10px] font-semibold text-gray-500 uppercase tracking-wider mb-1 block">Due Date From</label>
             <input type="date" value={filterDateFrom} onChange={(e) => setFilterDateFrom(e.target.value)} className="w-full px-2 py-1.5 bg-white/60 border border-white/80 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary/50 transition-all text-gray-800" />
