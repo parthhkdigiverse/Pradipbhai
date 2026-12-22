@@ -1,6 +1,6 @@
 import { useState, useMemo, useEffect, useRef } from 'react';
 import { Search, Plus, X, Briefcase, Play, Edit, FilterX, Square, Clock, Mail, ChevronDown, ExternalLink, Link, Folder, CheckCircle2, Trash2, RotateCcw, MessageSquare, LayoutGrid, Pause, Eye, Printer, ArrowUpDown, ArrowUp, ArrowDown, Info, AlertCircle, Loader2 } from 'lucide-react';
-import { useData, isDesigningJob, isPrintingJob } from '../context/DataContext';
+import { useData, isPrintingJob } from '../context/DataContext';
 import { useSettings } from '../context/SettingsContext';
 import { useConfirm } from '../context/ConfirmContext';
 import { useToast } from '../context/ToastContext';
@@ -354,7 +354,12 @@ export function JobsPage() {
   const [filterStaff, setFilterStaff] = useState('All');
   const [filterProduct, setFilterProduct] = useState('All');
   const [filterBilling, setFilterBilling] = useState('All');
-  const [filterType, setFilterType] = useState('All');
+  const [filterTypes, setFilterTypes] = useState<string[]>([]);
+  const toggleFilterType = (jobType: 'Designing' | 'Printing') => {
+    setFilterTypes(prev =>
+      prev.includes(jobType) ? prev.filter(t => t !== jobType) : [...prev, jobType]
+    );
+  };
   const [showOnlyReadyToSendPrint, setShowOnlyReadyToSendPrint] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(25);
@@ -409,7 +414,7 @@ export function JobsPage() {
     setCurrentPage(1);
   }, [
     searchTerm, filterStatus, filterClient, filterStaff, filterProduct, 
-    filterBilling, filterType, showOnlyReadyToSendPrint, filterDateFrom, 
+    filterBilling, filterTypes, showOnlyReadyToSendPrint, filterDateFrom, 
     filterDateTo, activeFilterIntent
   ]);
   
@@ -496,7 +501,17 @@ export function JobsPage() {
         const { status, type, billing, client, staff, product, searchTerm: sTerm, dateFrom, dateTo } = activeFilterIntent.filters;
         
         setFilterStatus(status !== undefined ? status : 'All');
-        setFilterType(type !== undefined ? type : 'All');
+        if (type === undefined || type === 'All' || !type) {
+          setFilterTypes([]);
+        } else if (type === 'Des+Print') {
+          setFilterTypes(['Designing', 'Printing']);
+        } else if (type === 'Only Designing' || type === 'Designing') {
+          setFilterTypes(['Designing']);
+        } else if (type === 'Only Printing' || type === 'Printing') {
+          setFilterTypes(['Printing']);
+        } else {
+          setFilterTypes([]);
+        }
         setFilterBilling(billing !== undefined ? billing : 'All');
         setFilterClient(client !== undefined ? client : 'All');
         setFilterStaff(staff !== undefined ? staff : 'All');
@@ -508,12 +523,22 @@ export function JobsPage() {
         const { filterKey, filterValue } = activeFilterIntent;
         if (filterKey === 'status' && filterValue) {
           setFilterStatus(filterValue);
-          setFilterType('All');
+          setFilterTypes([]);
         } else if (filterKey === 'billing' && filterValue) {
           setFilterBilling(filterValue);
           setFilterStatus('All');
         } else if (filterKey === 'type' && filterValue) {
-          setFilterType(filterValue);
+          if (filterValue === 'All') {
+            setFilterTypes([]);
+          } else if (filterValue === 'Des+Print') {
+            setFilterTypes(['Designing', 'Printing']);
+          } else if (filterValue === 'Only Designing' || filterValue === 'Designing') {
+            setFilterTypes(['Designing']);
+          } else if (filterValue === 'Only Printing' || filterValue === 'Printing') {
+            setFilterTypes(['Printing']);
+          } else {
+            setFilterTypes([]);
+          }
           setFilterStatus('All');
         }
       }
@@ -766,13 +791,15 @@ export function JobsPage() {
         (filterStaff === 'Unassigned' ? (!job.teamId && !job.assignedStaffId) : job.teamId === filterStaff);
       const matchProduct = filterProduct === 'All' || job.productId === filterProduct;
       const matchBilling = isEmployee || filterBilling === 'All' || job.paymentStatus === filterBilling;
-      const matchType = filterType === 'All' || 
-        (filterType === 'Printing' && isPrintingJob(job)) ||
-        (filterType === 'Designing' && isDesigningJob(job)) ||
-        (filterType === 'Des+Print' && job.type === 'Des+Print') ||
-        (filterType === 'Only Printing' && job.type === 'Printing') ||
-        (filterType === 'Only Designing' && job.type === 'Designing') ||
-        job.type === filterType;
+      const hasDesignFilter = filterTypes.includes('Designing');
+      const hasPrintFilter = filterTypes.includes('Printing');
+      const matchType =
+        filterTypes.length === 0 ||
+        (hasDesignFilter && hasPrintFilter
+          ? job.type === 'Des+Print'
+          : hasDesignFilter
+          ? job.type === 'Designing'
+          : job.type === 'Printing');
       
       const matchDateFrom = !filterDateFrom || (job.dueDate && new Date(job.dueDate) >= new Date(filterDateFrom));
       const matchDateTo = !filterDateTo || (job.dueDate && new Date(job.dueDate) <= new Date(filterDateTo));
@@ -781,7 +808,7 @@ export function JobsPage() {
 
       return matchSearch && matchStatus && matchClient && matchStaff && matchProduct && matchBilling && matchType && matchDateFrom && matchDateTo && matchReadyPrint;
     });
-  }, [jobs, isEmployee, currentStaffId, currentStaffName, currentUser, searchTerm, filterStatus, filterClient, filterStaff, filterProduct, filterBilling, filterType, filterDateFrom, filterDateTo, showOnlyReadyToSendPrint, desCompletedPrintPendingJobs]);
+  }, [jobs, isEmployee, currentStaffId, currentStaffName, currentUser, searchTerm, filterStatus, filterClient, filterStaff, filterProduct, filterBilling, filterTypes, filterDateFrom, filterDateTo, showOnlyReadyToSendPrint, desCompletedPrintPendingJobs]);
 
   const sortedJobs = useMemo(() => {
     if (!sortKey) return filteredJobs;
@@ -875,13 +902,15 @@ export function JobsPage() {
         if (job.status === 'Awaiting Design') return false;
       }
 
-      const matchType = filterType === 'All' || 
-        (filterType === 'Printing' && isPrintingJob(job)) ||
-        (filterType === 'Designing' && isDesigningJob(job)) ||
-        (filterType === 'Des+Print' && job.type === 'Des+Print') ||
-        (filterType === 'Only Printing' && job.type === 'Printing') ||
-        (filterType === 'Only Designing' && job.type === 'Designing') ||
-        job.type === filterType;
+      const hasDesignFilter = filterTypes.includes('Designing');
+      const hasPrintFilter = filterTypes.includes('Printing');
+      const matchType =
+        filterTypes.length === 0 ||
+        (hasDesignFilter && hasPrintFilter
+          ? job.type === 'Des+Print'
+          : hasDesignFilter
+          ? job.type === 'Designing'
+          : job.type === 'Printing');
 
       return matchType;
     });
@@ -894,7 +923,7 @@ export function JobsPage() {
       Hold: baseJobs.filter(j => j.status === 'Hold' || j.status === 'On Hold').length,
       Completed: baseJobs.filter(j => j.status === 'Completed' || j.status === 'Done').length,
     };
-  }, [jobs, isEmployee, currentStaffId, currentStaffName, currentUser, filterType]);
+  }, [jobs, isEmployee, currentStaffId, currentStaffName, currentUser, filterTypes]);
 
   const handleOpenModal = (jobType: 'Designing' | 'Printing' | 'Des+Print', jobId: string | null = null) => {
     setNewJobType(jobType);
@@ -1648,7 +1677,7 @@ export function JobsPage() {
     setFilterStaff('All');
     setFilterProduct('All');
     setFilterBilling('All');
-    setFilterType('All');
+    setFilterTypes([]);
     setFilterDateFrom('');
     setFilterDateTo('');
     setShowOnlyReadyToSendPrint(false);
@@ -1737,7 +1766,7 @@ export function JobsPage() {
               } else {
                 setShowOnlyReadyToSendPrint(true);
                 setFilterStatus('All');
-                setFilterType('All');
+                setFilterTypes([]);
               }
             }}
             className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs rounded-xl shadow-md transition-all whitespace-nowrap cursor-pointer flex items-center gap-1.5"
@@ -1842,20 +1871,38 @@ export function JobsPage() {
               <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-200 ${showFilters ? 'rotate-180' : ''}`} />
             </button>
 
-            {/* Direct Job Type Filter */}
-            <div className="w-40 shrink-0" title="Filter by Job Type">
-              <SearchableSelect
-                value={filterType}
-                onChange={setFilterType}
-                options={[
-                  { value: 'All', label: 'All Types' },
-                  { value: 'Designing', label: 'Designing' },
-                  { value: 'Printing', label: 'Printing' },
-                  { value: 'Des+Print', label: 'Des+Print' },
-                  { value: 'Only Designing', label: 'Designing Only' },
-                  { value: 'Only Printing', label: 'Printing Only' }
-                ]}
-              />
+            {/* Direct Job Type Buttons (selecting both Designing + Printing filters D+P jobs) */}
+            <div className="flex items-center gap-1.5 flex-wrap" role="group" aria-label="Filter by Job Type">
+              {[
+                {
+                  id: 'Designing' as const,
+                  label: 'Designing',
+                  activeClass: 'bg-emerald-500 text-white border-emerald-500 shadow-sm',
+                },
+                {
+                  id: 'Printing' as const,
+                  label: 'Printing',
+                  activeClass: 'bg-primary text-white border-primary shadow-sm',
+                },
+              ].map((opt) => {
+                const isSelected = filterTypes.includes(opt.id);
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={isSelected}
+                    onClick={() => toggleFilterType(opt.id)}
+                    title="Select Designing, Printing, or both for D+P"
+                    className={`px-3 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer select-none ${
+                      isSelected
+                        ? opt.activeClass
+                        : 'bg-white/80 hover:bg-white text-gray-600 border-gray-200/80 shadow-2xs hover:text-gray-900'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -1865,11 +1912,11 @@ export function JobsPage() {
             <span className="px-2.5 py-1 bg-gray-100 text-gray-800 rounded-lg font-bold">
               {filterStatus === 'Progress' ? 'In Progress' : filterStatus}
             </span>
-            {filterType !== 'All' && (
+            {filterTypes.length > 0 && (
               <span className="px-2.5 py-1 bg-indigo-50 text-indigo-700 border border-indigo-200/60 rounded-lg font-bold flex items-center gap-1">
-                Type: {filterType}
+                Type: {filterTypes.includes('Designing') && filterTypes.includes('Printing') ? 'D+P' : filterTypes.join(', ')}
                 <button
-                  onClick={() => setFilterType('All')}
+                  onClick={() => setFilterTypes([])}
                   className="hover:text-red-500 ml-1 font-bold cursor-pointer text-xs"
                   title="Clear type filter"
                 >
@@ -1901,7 +1948,7 @@ export function JobsPage() {
                 </button>
               </span>
             )}
-            {(filterStatus !== 'All' || filterType !== 'All' || filterBilling !== 'All' || filterStaff !== 'All' || searchTerm !== '' || filterClient !== 'All' || filterProduct !== 'All' || filterDateFrom !== '' || filterDateTo !== '') && (
+            {(filterStatus !== 'All' || filterTypes.length > 0 || filterBilling !== 'All' || filterStaff !== 'All' || searchTerm !== '' || filterClient !== 'All' || filterProduct !== 'All' || filterDateFrom !== '' || filterDateTo !== '') && (
               <button
                 onClick={resetFilters}
                 className="text-xs text-red-500 hover:text-red-700 bg-red-50 hover:bg-red-100 border border-red-200/60 px-2 py-1 rounded-lg font-bold cursor-pointer transition-colors"
@@ -2599,7 +2646,7 @@ export function JobsPage() {
                               setFilterStaff('All');
                               setFilterProduct('All');
                               setFilterBilling('All');
-                              setFilterType('All');
+                              setFilterTypes([]);
                               setFilterDateFrom('');
                               setFilterDateTo('');
                             }}
