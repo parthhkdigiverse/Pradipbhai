@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { 
   Users, Target, Search, MoreHorizontal, Phone, Mail,
   Calendar, Plus, Flame, IndianRupee, TrendingUp, Edit, X, Trash2, Check,
-  ChevronDown, ChevronUp, Clock, History, FilterX, Settings2, Tag, Eye, FileText
+  ChevronDown, ChevronUp, ChevronLeft, ChevronRight, GripVertical, Clock, History, FilterX, Settings2, Tag, Eye, FileText
 } from 'lucide-react';
 import { useSettings } from '../context/SettingsContext';
 import { useData } from '../context/DataContext';
@@ -16,7 +16,7 @@ import { LeadDetailsModal } from './LeadDetailsModal';
 
 const DEFAULT_CATEGORIES = ['Hot Lead', 'Warm Lead', 'Cold Lead'];
 const DEFAULT_SOURCES = ['Social Media', 'Referral', 'India Mart', 'Google', 'Other'];
-const LEAD_STATUS_OPTIONS = [
+const DEFAULT_STATUSES = [
   'Lead',
   'Contacted',
   'Follow Up',
@@ -26,6 +26,217 @@ const LEAD_STATUS_OPTIONS = [
   'Client Won',
   'Client Lost',
 ];
+
+function reorderStringList(items: string[], fromIndex: number, toIndex: number): string[] {
+  if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0 || fromIndex >= items.length || toIndex >= items.length) {
+    return items;
+  }
+  const next = [...items];
+  const [moved] = next.splice(fromIndex, 1);
+  next.splice(toIndex, 0, moved);
+  return next;
+}
+
+interface OptionManagerPanelProps {
+  title: string;
+  subtitle: string;
+  itemNoun: string;
+  items: string[];
+  getCount: (item: string) => number;
+  editingItem: { original: string; value: string } | null;
+  onStartEdit: (item: string) => void;
+  onChangeEdit: (val: string) => void;
+  onSaveEdit: () => void;
+  onCancelEdit: () => void;
+  onDelete: (item: string) => void;
+  onReorder: (fromIndex: number, toIndex: number) => void;
+  newInput: string;
+  onChangeNewInput: (val: string) => void;
+  onAdd: () => void;
+  isDuplicateNew: boolean;
+  duplicateMessage: string;
+  placeholder: string;
+}
+
+function OptionManagerPanel({
+  title,
+  subtitle,
+  itemNoun,
+  items,
+  getCount,
+  editingItem,
+  onStartEdit,
+  onChangeEdit,
+  onSaveEdit,
+  onCancelEdit,
+  onDelete,
+  onReorder,
+  newInput,
+  onChangeNewInput,
+  onAdd,
+  isDuplicateNew,
+  duplicateMessage,
+  placeholder,
+}: OptionManagerPanelProps) {
+  const [dragIdx, setDragIdx] = useState<number | null>(null);
+  const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
+
+  return (
+    <div className="glass-panel border border-white/60 rounded-2xl p-5 mb-6 bg-white/50 backdrop-blur-md shadow-sm animate-in fade-in slide-in-from-top-2 duration-200">
+      <div className="flex items-center gap-2 mb-4 flex-wrap">
+        <Tag className="w-4 h-4 text-primary" />
+        <h3 className="font-bold text-gray-800 text-sm">{title}</h3>
+        <span className="text-xs text-gray-400 ml-1">— {subtitle} (drag or use arrows to reorder)</span>
+      </div>
+      <div className="flex flex-wrap gap-2 mb-4">
+        {items.map((item, idx) => {
+          const count = getCount(item);
+          const isEditingThis = editingItem?.original === item;
+          if (isEditingThis && editingItem) {
+            return (
+              <div
+                key={item}
+                className="flex items-center gap-1.5 px-2.5 py-1 bg-white border border-primary rounded-full text-sm shadow-sm"
+              >
+                <input
+                  type="text"
+                  value={editingItem.value}
+                  onChange={e => onChangeEdit(e.target.value)}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      onSaveEdit();
+                    } else if (e.key === 'Escape') {
+                      onCancelEdit();
+                    }
+                  }}
+                  className="w-32 text-xs font-semibold text-gray-800 focus:outline-none"
+                  autoFocus
+                />
+                <button
+                  type="button"
+                  onClick={onSaveEdit}
+                  className="w-4 h-4 rounded-full flex items-center justify-center text-emerald-600 hover:bg-emerald-50 cursor-pointer"
+                  title={`Save ${itemNoun} name`}
+                >
+                  <Check className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={onCancelEdit}
+                  className="w-4 h-4 rounded-full flex items-center justify-center text-gray-400 hover:bg-gray-100 cursor-pointer"
+                  title="Cancel"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            );
+          }
+
+          return (
+            <div
+              key={item}
+              draggable={!editingItem}
+              onDragStart={e => {
+                setDragIdx(idx);
+                e.dataTransfer.effectAllowed = 'move';
+                e.dataTransfer.setData('text/plain', String(idx));
+              }}
+              onDragOver={e => {
+                e.preventDefault();
+                if (dragOverIdx !== idx) setDragOverIdx(idx);
+              }}
+              onDragLeave={() => {
+                if (dragOverIdx === idx) setDragOverIdx(null);
+              }}
+              onDrop={e => {
+                e.preventDefault();
+                const from = dragIdx !== null ? dragIdx : Number(e.dataTransfer.getData('text/plain'));
+                if (!Number.isNaN(from) && from !== idx) {
+                  onReorder(from, idx);
+                }
+                setDragIdx(null);
+                setDragOverIdx(null);
+              }}
+              onDragEnd={() => {
+                setDragIdx(null);
+                setDragOverIdx(null);
+              }}
+              className={`flex items-center gap-1 px-2.5 py-1.5 bg-white border rounded-full text-sm font-semibold text-gray-700 shadow-sm transition-all ${
+                dragOverIdx === idx && dragIdx !== idx
+                  ? 'border-primary ring-2 ring-primary/30 scale-[1.03]'
+                  : dragIdx === idx
+                  ? 'opacity-50 border-gray-300'
+                  : 'border-gray-200'
+              } ${!editingItem ? 'cursor-grab active:cursor-grabbing' : ''}`}
+            >
+              <GripVertical className="w-3.5 h-3.5 text-gray-300 shrink-0" />
+              <span>{item}</span>
+              <span className="text-[10px] text-gray-400 font-normal mr-0.5">({count})</span>
+              <button
+                type="button"
+                onClick={() => onReorder(idx, idx - 1)}
+                disabled={idx === 0}
+                className="w-4 h-4 rounded-full flex items-center justify-center text-gray-400 hover:text-gray-700 hover:bg-gray-100 disabled:opacity-25 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                title={`Move "${item}" left`}
+              >
+                <ChevronLeft className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onReorder(idx, idx + 1)}
+                disabled={idx === items.length - 1}
+                className="w-4 h-4 rounded-full flex items-center justify-center text-gray-400 hover:text-gray-700 hover:bg-gray-100 disabled:opacity-25 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                title={`Move "${item}" right`}
+              >
+                <ChevronRight className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onStartEdit(item)}
+                className="w-4 h-4 rounded-full flex items-center justify-center text-gray-400 hover:text-primary hover:bg-primary/10 cursor-pointer transition-colors"
+                title={`Edit "${item}" ${itemNoun}`}
+              >
+                <Edit className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onDelete(item)}
+                className="w-4 h-4 rounded-full flex items-center justify-center text-gray-400 hover:text-rose-500 hover:bg-rose-50 cursor-pointer transition-colors"
+                title={`Delete "${item}" ${itemNoun}`}
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+          );
+        })}
+        {items.length === 0 && (
+          <span className="text-sm text-gray-400 italic">No options yet. Add one below.</span>
+        )}
+      </div>
+      <div className="flex items-center gap-2 max-w-sm">
+        <input
+          type="text"
+          value={newInput}
+          onChange={e => onChangeNewInput(e.target.value)}
+          onKeyDown={e => e.key === 'Enter' && onAdd()}
+          placeholder={placeholder}
+          className="flex-1 px-3 py-2 bg-white border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary/50 transition-all text-gray-800"
+        />
+        <button
+          onClick={onAdd}
+          disabled={!newInput.trim() || isDuplicateNew}
+          className="px-4 py-2 bg-primary text-white rounded-xl text-sm font-bold disabled:opacity-40 disabled:cursor-not-allowed hover:bg-primary/90 transition-all flex items-center gap-1.5 cursor-pointer"
+        >
+          <Plus className="w-4 h-4" /> Add
+        </button>
+      </div>
+      {newInput.trim() && isDuplicateNew && (
+        <p className="text-xs text-rose-500 mt-1.5 font-semibold">{duplicateMessage}</p>
+      )}
+    </div>
+  );
+}
 
 export function LeadsPage() {
   const { dateFormat } = useSettings();
@@ -116,6 +327,21 @@ export function LeadsPage() {
     localStorage.setItem('app_lead_sources', JSON.stringify(leadSources));
   }, [leadSources]);
 
+  // Dynamic Lead Statuses
+  const [leadStatuses, setLeadStatuses] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem('app_lead_statuses');
+      return saved ? JSON.parse(saved) : DEFAULT_STATUSES;
+    } catch { return DEFAULT_STATUSES; }
+  });
+  const [showStatusManager, setShowStatusManager] = useState(false);
+  const [newStatusInput, setNewStatusInput] = useState('');
+  const [editingStatus, setEditingStatus] = useState<{ original: string; value: string } | null>(null);
+
+  useEffect(() => {
+    localStorage.setItem('app_lead_statuses', JSON.stringify(leadStatuses));
+  }, [leadStatuses]);
+
   const normalizeSourceKey = (val: string) => String(val || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
 
   const resolveSourceOption = (rawSource: string) => {
@@ -137,6 +363,20 @@ export function LeadsPage() {
     });
     return combined;
   }, [leadSources, leads]);
+
+  const availableStatuses = useMemo(() => {
+    const seen = new Set(leadStatuses.map(s => s.trim().toLowerCase()));
+    const combined = [...leadStatuses];
+    leads.forEach(l => {
+      const st = l?.status === 'New' ? 'Lead' : String(l?.status || '').trim();
+      const key = st.toLowerCase();
+      if (st && !seen.has(key)) {
+        seen.add(key);
+        combined.push(st);
+      }
+    });
+    return combined;
+  }, [leadStatuses, leads]);
 
   const handleAddCategory = () => {
     const trimmed = newCategoryInput.trim();
@@ -225,6 +465,52 @@ export function LeadsPage() {
       return;
     }
     setLeadSources(prev => prev.filter(s => s !== src));
+  };
+
+  const handleAddStatus = () => {
+    const trimmed = newStatusInput.trim();
+    if (!trimmed || leadStatuses.some(s => s.trim().toLowerCase() === trimmed.toLowerCase())) return;
+    setLeadStatuses(prev => [...prev, trimmed]);
+    setNewStatusInput('');
+  };
+
+  const handleSaveRenameStatus = async () => {
+    if (!editingStatus) return;
+    const trimmed = editingStatus.value.trim();
+    if (!trimmed) {
+      toast.warning('Status name cannot be empty.');
+      return;
+    }
+    if (
+      trimmed.toLowerCase() !== editingStatus.original.toLowerCase() &&
+      leadStatuses.some(s => s.trim().toLowerCase() === trimmed.toLowerCase())
+    ) {
+      toast.warning('This status already exists.');
+      return;
+    }
+    const oldName = editingStatus.original;
+    const oldLower = oldName.trim().toLowerCase();
+    setLeadStatuses(prev => prev.map(s => (s === oldName ? trimmed : s)));
+    if (filterStatus.toLowerCase() === oldLower) setFilterStatus(trimmed);
+    if (formData.status.toLowerCase() === oldLower) setFormData(prev => ({ ...prev, status: trimmed }));
+    setEditingStatus(null);
+
+    const affected = leads.filter(l => String(l.status === 'New' ? 'Lead' : (l.status || '')).trim().toLowerCase() === oldLower);
+    if (affected.length > 0 && trimmed !== oldName) {
+      await Promise.all(
+        affected.map(l => updateLead(l.id, { status: trimmed }).catch(() => null))
+      );
+    }
+  };
+
+  const handleDeleteStatus = (st: string) => {
+    const stLower = st.trim().toLowerCase();
+    const matching = leads.filter(l => String(l.status === 'New' ? 'Lead' : (l.status || '')).trim().toLowerCase() === stLower);
+    if (matching.length > 0) {
+      toast.warning(`Cannot delete "${st}" — ${matching.length} lead(s) use this status. Reassign them first.`);
+      return;
+    }
+    setLeadStatuses(prev => prev.filter(s => s !== st));
   };
 
   const resetFilters = () => {
@@ -804,7 +1090,7 @@ export function LeadsPage() {
         className={`${colorClass} px-2 py-1 rounded text-xs font-semibold border focus:outline-none appearance-none pr-5 relative ${canCreateEditLeads ? 'cursor-pointer' : 'cursor-not-allowed opacity-75'}`}
         style={{ backgroundImage: 'url("data:image/svg+xml;charset=US-ASCII,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22292.4%22%20height%3D%22292.4%22%3E%3Cpath%20fill%3D%22%23000000%22%20d%3D%22M287%2069.4a17.6%2017.6%200%200%200-13-5.4H18.4c-5%200-9.3%201.8-12.9%205.4A17.6%2017.6%200%200%200%200%2082.2c0%205%201.8%209.3%205.4%2012.9l128%20127.9c3.6%203.6%207.8%205.4%2012.8%205.4s9.2-1.8%2012.8-5.4L287%2095c3.5-3.5%205.4-7.8%205.4-12.8%200-5-1.9-9.2-5.5-12.8z%22%2F%3E%3C%2Fsvg%3E")', backgroundRepeat: 'no-repeat', backgroundPosition: 'right .3rem top 50%', backgroundSize: '.65rem auto' }}
       >
-        {LEAD_STATUS_OPTIONS.map(opt => (
+        {availableStatuses.map(opt => (
           <option key={opt} value={opt}>{opt}</option>
         ))}
       </select>
@@ -820,8 +1106,24 @@ export function LeadsPage() {
         <div className="flex items-center gap-3 flex-wrap">
           <button
             onClick={() => {
+              setShowStatusManager(m => !m);
+              setShowCategoryManager(false);
+              setShowSourceManager(false);
+            }}
+            className={`px-4 py-2 rounded-xl text-sm font-bold border transition-all hover:-translate-y-0.5 flex items-center gap-2 ${
+              showStatusManager
+                ? 'bg-primary/10 text-primary border-primary/30'
+                : 'bg-white/60 text-gray-600 border-white/60 hover:bg-white/80'
+            }`}
+          >
+            <Settings2 className="w-4 h-4" />
+            Manage Status
+          </button>
+          <button
+            onClick={() => {
               setShowCategoryManager(m => !m);
               setShowSourceManager(false);
+              setShowStatusManager(false);
             }}
             className={`px-4 py-2 rounded-xl text-sm font-bold border transition-all hover:-translate-y-0.5 flex items-center gap-2 ${
               showCategoryManager
@@ -836,6 +1138,7 @@ export function LeadsPage() {
             onClick={() => {
               setShowSourceManager(m => !m);
               setShowCategoryManager(false);
+              setShowStatusManager(false);
             }}
             className={`px-4 py-2 rounded-xl text-sm font-bold border transition-all hover:-translate-y-0.5 flex items-center gap-2 ${
               showSourceManager
@@ -858,208 +1161,79 @@ export function LeadsPage() {
         </div>
       </div>
 
+      {/* Status Manager Panel */}
+      {showStatusManager && (
+        <OptionManagerPanel
+          title="Lead Statuses"
+          subtitle="Add, edit, or remove status dropdown options"
+          itemNoun="status"
+          items={leadStatuses}
+          getCount={st => {
+            const stLower = st.trim().toLowerCase();
+            return leads.filter(l => String(l.status === 'New' ? 'Lead' : (l.status || '')).trim().toLowerCase() === stLower).length;
+          }}
+          editingItem={editingStatus}
+          onStartEdit={st => setEditingStatus({ original: st, value: st })}
+          onChangeEdit={value => setEditingStatus(prev => (prev ? { ...prev, value } : null))}
+          onSaveEdit={handleSaveRenameStatus}
+          onCancelEdit={() => setEditingStatus(null)}
+          onDelete={handleDeleteStatus}
+          onReorder={(from, to) => setLeadStatuses(prev => reorderStringList(prev, from, to))}
+          newInput={newStatusInput}
+          onChangeNewInput={setNewStatusInput}
+          onAdd={handleAddStatus}
+          isDuplicateNew={leadStatuses.some(s => s.trim().toLowerCase() === newStatusInput.trim().toLowerCase())}
+          duplicateMessage="This status already exists."
+          placeholder="e.g. Negotiation, Quotation Sent..."
+        />
+      )}
+
       {/* Category Manager Panel */}
       {showCategoryManager && (
-        <div className="glass-panel border border-white/60 rounded-2xl p-5 mb-6 bg-white/50 backdrop-blur-md shadow-sm animate-in fade-in slide-in-from-top-2 duration-200">
-          <div className="flex items-center gap-2 mb-4">
-            <Tag className="w-4 h-4 text-primary" />
-            <h3 className="font-bold text-gray-800 text-sm">Lead Categories</h3>
-            <span className="text-xs text-gray-400 ml-1">— Add, edit, or remove categories for grouping leads</span>
-          </div>
-          <div className="flex flex-wrap gap-2 mb-4">
-            {leadCategories.map(cat => {
-              const count = leads.filter(l => l.category === cat).length;
-              const isEditingCat = editingCategory?.original === cat;
-              return isEditingCat && editingCategory ? (
-                <div
-                  key={cat}
-                  className="flex items-center gap-1.5 px-2.5 py-1 bg-white border border-primary rounded-full text-sm shadow-sm"
-                >
-                  <input
-                    type="text"
-                    value={editingCategory.value}
-                    onChange={e => setEditingCategory({ ...editingCategory, value: e.target.value })}
-                    onKeyDown={e => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        handleSaveRenameCategory();
-                      } else if (e.key === 'Escape') {
-                        setEditingCategory(null);
-                      }
-                    }}
-                    className="w-32 text-xs font-semibold text-gray-800 focus:outline-none"
-                    autoFocus
-                  />
-                  <button
-                    type="button"
-                    onClick={handleSaveRenameCategory}
-                    className="w-4 h-4 rounded-full flex items-center justify-center text-emerald-600 hover:bg-emerald-50"
-                    title="Save category name"
-                  >
-                    <Check className="w-3 h-3" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setEditingCategory(null)}
-                    className="w-4 h-4 rounded-full flex items-center justify-center text-gray-400 hover:bg-gray-100"
-                    title="Cancel"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                </div>
-              ) : (
-                <div
-                  key={cat}
-                  className="flex items-center gap-1.5 px-3 py-1.5 bg-white border border-gray-200 rounded-full text-sm font-semibold text-gray-700 shadow-sm"
-                >
-                  <span>{cat}</span>
-                  <span className="text-[10px] text-gray-400 font-normal">({count})</span>
-                  <button
-                    type="button"
-                    onClick={() => setEditingCategory({ original: cat, value: cat })}
-                    className="ml-0.5 w-4 h-4 rounded-full flex items-center justify-center text-gray-400 hover:text-primary hover:bg-primary/10 transition-colors"
-                    title={`Edit "${cat}" category`}
-                  >
-                    <Edit className="w-3 h-3" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteCategory(cat)}
-                    className="w-4 h-4 rounded-full flex items-center justify-center text-gray-400 hover:text-rose-500 hover:bg-rose-50 transition-colors"
-                    title={`Delete "${cat}" category`}
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                </div>
-              );
-            })}
-            {leadCategories.length === 0 && (
-              <span className="text-sm text-gray-400 italic">No categories yet. Add one below.</span>
-            )}
-          </div>
-          <div className="flex items-center gap-2 max-w-sm">
-            <input
-              type="text"
-              value={newCategoryInput}
-              onChange={e => setNewCategoryInput(e.target.value)}
-              onKeyDown={e => e.key === 'Enter' && handleAddCategory()}
-              placeholder="e.g. VIP Lead, Partner..."
-              className="flex-1 px-3 py-2 bg-white border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary/50 transition-all text-gray-800"
-            />
-            <button
-              onClick={handleAddCategory}
-              disabled={!newCategoryInput.trim() || leadCategories.some(c => c.toLowerCase() === newCategoryInput.trim().toLowerCase())}
-              className="px-4 py-2 bg-primary text-white rounded-xl text-sm font-bold disabled:opacity-40 disabled:cursor-not-allowed hover:bg-primary/90 transition-all flex items-center gap-1.5"
-            >
-              <Plus className="w-4 h-4" /> Add
-            </button>
-          </div>
-          {newCategoryInput.trim() && leadCategories.some(c => c.toLowerCase() === newCategoryInput.trim().toLowerCase()) && (
-            <p className="text-xs text-rose-500 mt-1.5 font-semibold">This category already exists.</p>
-          )}
-        </div>
+        <OptionManagerPanel
+          title="Lead Categories"
+          subtitle="Add, edit, or remove categories for grouping leads"
+          itemNoun="category"
+          items={leadCategories}
+          getCount={cat => leads.filter(l => l.category === cat).length}
+          editingItem={editingCategory}
+          onStartEdit={cat => setEditingCategory({ original: cat, value: cat })}
+          onChangeEdit={value => setEditingCategory(prev => (prev ? { ...prev, value } : null))}
+          onSaveEdit={handleSaveRenameCategory}
+          onCancelEdit={() => setEditingCategory(null)}
+          onDelete={handleDeleteCategory}
+          onReorder={(from, to) => setLeadCategories(prev => reorderStringList(prev, from, to))}
+          newInput={newCategoryInput}
+          onChangeNewInput={setNewCategoryInput}
+          onAdd={handleAddCategory}
+          isDuplicateNew={leadCategories.some(c => c.toLowerCase() === newCategoryInput.trim().toLowerCase())}
+          duplicateMessage="This category already exists."
+          placeholder="e.g. VIP Lead, Partner..."
+        />
       )}
 
       {/* Source Manager Panel */}
       {showSourceManager && (
-        <div className="glass-panel border border-white/60 rounded-2xl p-5 mb-6 bg-white/50 backdrop-blur-md shadow-sm animate-in fade-in slide-in-from-top-2 duration-200">
-          <div className="flex items-center gap-2 mb-4">
-            <Tag className="w-4 h-4 text-primary" />
-            <h3 className="font-bold text-gray-800 text-sm">Lead Sources</h3>
-            <span className="text-xs text-gray-400 ml-1">— Add, edit, or remove source dropdown options</span>
-          </div>
-          <div className="flex flex-wrap gap-2 mb-4">
-            {leadSources.map(src => {
-              const count = leads.filter(l => normalizeSourceKey(l.source) === normalizeSourceKey(src)).length;
-              const isEditingSrc = editingSource?.original === src;
-              return isEditingSrc && editingSource ? (
-                <div
-                  key={src}
-                  className="flex items-center gap-1.5 px-2.5 py-1 bg-white border border-primary rounded-full text-sm shadow-sm"
-                >
-                  <input
-                    type="text"
-                    value={editingSource.value}
-                    onChange={e => setEditingSource({ ...editingSource, value: e.target.value })}
-                    onKeyDown={e => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        handleSaveRenameSource();
-                      } else if (e.key === 'Escape') {
-                        setEditingSource(null);
-                      }
-                    }}
-                    className="w-32 text-xs font-semibold text-gray-800 focus:outline-none"
-                    autoFocus
-                  />
-                  <button
-                    type="button"
-                    onClick={handleSaveRenameSource}
-                    className="w-4 h-4 rounded-full flex items-center justify-center text-emerald-600 hover:bg-emerald-50"
-                    title="Save source name"
-                  >
-                    <Check className="w-3 h-3" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setEditingSource(null)}
-                    className="w-4 h-4 rounded-full flex items-center justify-center text-gray-400 hover:bg-gray-100"
-                    title="Cancel"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                </div>
-              ) : (
-                <div
-                  key={src}
-                  className="flex items-center gap-1.5 px-3 py-1.5 bg-white border border-gray-200 rounded-full text-sm font-semibold text-gray-700 shadow-sm"
-                >
-                  <span>{src}</span>
-                  <span className="text-[10px] text-gray-400 font-normal">({count})</span>
-                  <button
-                    type="button"
-                    onClick={() => setEditingSource({ original: src, value: src })}
-                    className="ml-0.5 w-4 h-4 rounded-full flex items-center justify-center text-gray-400 hover:text-primary hover:bg-primary/10 transition-colors"
-                    title={`Edit "${src}" source`}
-                  >
-                    <Edit className="w-3 h-3" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteSource(src)}
-                    className="w-4 h-4 rounded-full flex items-center justify-center text-gray-400 hover:text-rose-500 hover:bg-rose-50 transition-colors"
-                    title={`Delete "${src}" source`}
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                </div>
-              );
-            })}
-            {leadSources.length === 0 && (
-              <span className="text-sm text-gray-400 italic">No sources yet. Add one below.</span>
-            )}
-          </div>
-          <div className="flex items-center gap-2 max-w-sm">
-            <input
-              type="text"
-              value={newSourceInput}
-              onChange={e => setNewSourceInput(e.target.value)}
-              onKeyDown={e => e.key === 'Enter' && handleAddSource()}
-              placeholder="e.g. Justdial, Walk-in..."
-              className="flex-1 px-3 py-2 bg-white border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary/50 transition-all text-gray-800"
-            />
-            <button
-              onClick={handleAddSource}
-              disabled={!newSourceInput.trim() || leadSources.some(s => normalizeSourceKey(s) === normalizeSourceKey(newSourceInput))}
-              className="px-4 py-2 bg-primary text-white rounded-xl text-sm font-bold disabled:opacity-40 disabled:cursor-not-allowed hover:bg-primary/90 transition-all flex items-center gap-1.5"
-            >
-              <Plus className="w-4 h-4" /> Add
-            </button>
-          </div>
-          {newSourceInput.trim() && leadSources.some(s => normalizeSourceKey(s) === normalizeSourceKey(newSourceInput)) && (
-            <p className="text-xs text-rose-500 mt-1.5 font-semibold">This source already exists.</p>
-          )}
-        </div>
+        <OptionManagerPanel
+          title="Lead Sources"
+          subtitle="Add, edit, or remove source dropdown options"
+          itemNoun="source"
+          items={leadSources}
+          getCount={src => leads.filter(l => normalizeSourceKey(l.source) === normalizeSourceKey(src)).length}
+          editingItem={editingSource}
+          onStartEdit={src => setEditingSource({ original: src, value: src })}
+          onChangeEdit={value => setEditingSource(prev => (prev ? { ...prev, value } : null))}
+          onSaveEdit={handleSaveRenameSource}
+          onCancelEdit={() => setEditingSource(null)}
+          onDelete={handleDeleteSource}
+          onReorder={(from, to) => setLeadSources(prev => reorderStringList(prev, from, to))}
+          newInput={newSourceInput}
+          onChangeNewInput={setNewSourceInput}
+          onAdd={handleAddSource}
+          isDuplicateNew={leadSources.some(s => normalizeSourceKey(s) === normalizeSourceKey(newSourceInput))}
+          duplicateMessage="This source already exists."
+          placeholder="e.g. Justdial, Walk-in..."
+        />
       )}
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-6">
@@ -1126,7 +1300,7 @@ export function LeadsPage() {
                     onChange={setFilterStatus}
                     options={[
                       { value: 'All', label: 'All Status' },
-                      ...LEAD_STATUS_OPTIONS.map(s => ({ value: s, label: s }))
+                      ...availableStatuses.map(s => ({ value: s, label: s }))
                     ]}
                   />
                 </div>
@@ -1135,10 +1309,10 @@ export function LeadsPage() {
                   <SearchableSelect
                     value={filterCategory}
                     onChange={setFilterCategory}
-                    options={sortSelectOptions([
+                    options={[
                       { value: 'All', label: 'All Categories' },
                       ...leadCategories.map(c => ({ value: c, label: c }))
-                    ])}
+                    ]}
                   />
                 </div>
                 <div>
@@ -1146,10 +1320,10 @@ export function LeadsPage() {
                   <SearchableSelect
                     value={filterSource}
                     onChange={setFilterSource}
-                    options={sortSelectOptions([
+                    options={[
                       { value: 'All', label: 'All Sources' },
                       ...availableSources.map(s => ({ value: s, label: s }))
-                    ])}
+                    ]}
                   />
                 </div>
                 <div>
@@ -1288,7 +1462,7 @@ export function LeadsPage() {
                                   </td>
                                   <td className="px-5 py-3">
                                     <select value={editRowData.status} onChange={e => setEditRowData({...editRowData, status: e.target.value})} className="w-full px-2 py-1 bg-white/70 border border-primary rounded text-xs text-gray-800">
-                                      {LEAD_STATUS_OPTIONS.map(opt => (
+                                      {availableStatuses.map(opt => (
                                         <option key={opt} value={opt}>{opt}</option>
                                       ))}
                                     </select>
@@ -1744,7 +1918,7 @@ export function LeadsPage() {
                   <SearchableSelect
                     value={formData.status}
                     onChange={val => setFormData({...formData, status: val})}
-                    options={LEAD_STATUS_OPTIONS.map(s => ({ value: s, label: s }))}
+                    options={availableStatuses.map(s => ({ value: s, label: s }))}
                   />
                 </div>
                 <div className="space-y-1">
