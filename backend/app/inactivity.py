@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
-from app.cache import get_cache, invalidate_cache, set_cache
+from app.cache import get_cache, get_redis_client, invalidate_cache, set_cache
 from app.models.attendance import Attendance
 from app.models.job import Job
 from app.models.setting import SystemSetting
@@ -81,6 +81,7 @@ async def mark_staff_active(
     *,
     idle_sec: Optional[float] = None,
     from_heartbeat: bool = False,
+    force_persist: bool = False,
 ) -> None:
     """Record the latest active timestamp for a staff member."""
     clean_id = str(staff_id or "").strip()
@@ -102,7 +103,7 @@ async def mark_staff_active(
         _heartbeat_capable.add(clean_id)
 
     last_saved = _last_cache_persist.get(clean_id, 0.0)
-    if from_heartbeat or (now - last_saved) >= 30.0:
+    if force_persist or from_heartbeat or (now - last_saved) >= 30.0:
         _last_cache_persist[clean_id] = now
         try:
             await set_cache(f"{_PRESENCE_CACHE_PREFIX}{clean_id}", effective, expire_seconds=86400)
@@ -133,17 +134,23 @@ async def get_effective_last_active(staff_id: str) -> Optional[float]:
     clean_id = str(staff_id or "").strip()
     if not clean_id:
         return None
-    if clean_id in _last_active_at:
-        return _last_active_at[clean_id]
+    ram_ts = _last_active_at.get(clean_id)
+    cached_ts: Optional[float] = None
     try:
         cached = await get_cache(f"{_PRESENCE_CACHE_PREFIX}{clean_id}")
         if cached is not None:
-            ts = float(cached)
-            _last_active_at[clean_id] = ts
-            return ts
+            cached_ts = float(cached)
     except Exception:
         pass
-    return None
+    # Prefer whichever timestamp is newer so multi-worker/reconnected heartbeats aren't shadowed by stale RAM
+    if ram_ts is not None and cached_ts is not None:
+        best = max(ram_ts, cached_ts)
+        _last_active_at[clean_id] = best
+        return best
+    if cached_ts is not None:
+        _last_active_at[clean_id] = cached_ts
+        return cached_ts
+    return ram_ts
 
 
 async def sync_server_inactivity_punch_outs(
@@ -156,6 +163,34 @@ async def sync_server_inactivity_punch_outs(
     Closes open attendance punches (and pauses any linked running job + logs WorkLog)
     when a non-Admin staff member has been inactive or offline past `inactivity_timeout_minutes`.
     """
+    lock_key = "lock:inactivity_sweep"
+    redis_client = None
+    lock_acquired = False
+    if now_ist is None:
+        try:
+            redis_client = await get_redis_client()
+            if redis_client is not None:
+                lock_acquired = bool(await redis_client.set(lock_key, "1", nx=True, ex=40))
+                if not lock_acquired:
+                    return 0
+        except Exception:
+            redis_client = None
+
+    try:
+        return await _run_sync_server_inactivity_punch_outs(db, now_ist=now_ist)
+    finally:
+        if lock_acquired and redis_client is not None:
+            try:
+                await redis_client.delete(lock_key)
+            except Exception:
+                pass
+
+
+async def _run_sync_server_inactivity_punch_outs(
+    db: AsyncSession,
+    *,
+    now_ist: Optional[datetime] = None,
+) -> int:
     from app.api.chat import expand_identifiers, manager
 
     setting_res = await db.execute(select(SystemSetting).where(SystemSetting.id == "default"))
@@ -219,9 +254,31 @@ async def sync_server_inactivity_punch_outs(
         tracked_ts = await get_effective_last_active(emp.id)
 
         first_open_in = punches[open_indices[0]].get("in") or att.check_in
+        latest_open_in = punches[open_indices[-1]].get("in") or first_open_in
         punch_in_ts = _parse_ist_timestamp(att.date, first_open_in, now_ts)
+        latest_punch_in_ts = _parse_ist_timestamp(att.date, latest_open_in, punch_in_ts)
+
+        # Account for job start/switch on the open punch as user activity
+        latest_punch_event_ts = latest_punch_in_ts
+        last_open_job_ms = punches[open_indices[-1]].get("jobStartedAt")
+        if last_open_job_ms is not None:
+            try:
+                job_started_sec = float(last_open_job_ms) / 1000.0
+                if punch_in_ts <= job_started_sec <= now_ts + 60.0:
+                    latest_punch_event_ts = max(latest_punch_event_ts, job_started_sec)
+            except (TypeError, ValueError):
+                pass
 
         is_stale_past_day = att.date < today_str
+
+        # Never carry over an older closed session's idle timestamp onto a newer punch-in
+        if not is_stale_past_day and tracked_ts is not None and tracked_ts < latest_punch_event_ts:
+            tracked_ts = latest_punch_event_ts
+            _last_active_at[emp.id] = tracked_ts
+
+        # Same-day session younger than the timeout threshold cannot be timed out yet
+        if not is_stale_past_day and (now_ts - latest_punch_event_ts) < threshold_sec:
+            continue
 
         if is_ws_online:
             # Connected client: only trigger server-side timeout if client reports idle or stopped sending heartbeats
@@ -245,7 +302,7 @@ async def sync_server_inactivity_punch_outs(
             else:
                 if tracked_ts is None:
                     # Baseline from server boot (or punch-in if later) so active clients reconnecting on boot are spared
-                    baseline = max(_server_boot_at, punch_in_ts)
+                    baseline = max(_server_boot_at, latest_punch_event_ts)
                     _last_active_at[emp.id] = baseline
                     try:
                         await set_cache(f"{_PRESENCE_CACHE_PREFIX}{emp.id}", baseline, expire_seconds=86400)
@@ -256,7 +313,7 @@ async def sync_server_inactivity_punch_outs(
                     continue
 
         # Compute clamped punch-out timestamp
-        end_ts = max(punch_in_ts, min(now_ts, tracked_ts if tracked_ts is not None else now_ts))
+        end_ts = max(latest_punch_in_ts, min(now_ts, tracked_ts if tracked_ts is not None else now_ts))
         if is_stale_past_day:
             end_of_att_day = _parse_ist_timestamp(att.date, "23:59", end_ts)
             end_ts = max(punch_in_ts, min(end_ts, end_of_att_day))

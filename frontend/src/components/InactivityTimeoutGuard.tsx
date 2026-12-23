@@ -28,6 +28,7 @@ export function InactivityTimeoutGuard() {
   const idleDetectorActiveRef = useRef<boolean>(false);
   const lastIdleHeartbeatSentRef = useRef<number>(0);
   const wasFieldDutyRef = useRef<boolean>(false);
+  const wasPunchedInOrActiveRef = useRef<boolean>(false);
   const [idleDetectorState, setIdleDetectorState] = useState<BrowserIdlePermissionState>('unsupported');
   const [dismissedIdleBanner, setDismissedIdleBanner] = useState(false);
 
@@ -387,6 +388,26 @@ export function InactivityTimeoutGuard() {
 
     return { idleSec, electronAPI };
   }, []);
+
+  // Reset local idle tracking cleanly whenever a new punch-in / tracker session starts
+  useEffect(() => {
+    const isPunchedInOrActive = isPunchedIn || Boolean(activeJobTracker);
+    if (isPunchedInOrActive && !wasPunchedInOrActiveRef.current) {
+      lastActiveRef.current = Date.now();
+      latestSystemIdleSecRef.current = 0;
+      systemIdleStartRef.current = null;
+      lastIdleHeartbeatSentRef.current = Date.now();
+      warningActiveRef.current = false;
+      setShowWarning(false);
+      setShowPunchOutNotice(false);
+      setSecondsRemaining(WARNING_COUNTDOWN_SECONDS);
+      try {
+        (window as any).electronAPI?.inactivityWarningCleared?.();
+      } catch {}
+      void reportActivityHeartbeat(0);
+    }
+    wasPunchedInOrActiveRef.current = isPunchedInOrActive;
+  }, [isPunchedIn, activeJobTracker, reportActivityHeartbeat]);
 
   // Periodic server heartbeat every 30s while punched in so the backend knows exact activity/disconnect time
   useEffect(() => {

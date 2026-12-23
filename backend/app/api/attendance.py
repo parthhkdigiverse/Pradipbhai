@@ -322,7 +322,7 @@ async def create_attendance(
     if created and created.get("staff_id") and isinstance(created.get("punches"), list) and any(
         isinstance(p, dict) and not p.get("out") for p in created["punches"]
     ):
-        await mark_staff_active(str(created["staff_id"]))
+        await mark_staff_active(str(created["staff_id"]), force_persist=True)
     return created
 
 @router.put("/{att_id}", response_model=AttendanceOut)
@@ -383,7 +383,7 @@ async def update_attendance(
     if att.staff_id and isinstance(att.punches, list) and any(
         isinstance(p, dict) and not p.get("out") for p in att.punches
     ):
-        await mark_staff_active(str(att.staff_id))
+        await mark_staff_active(str(att.staff_id), force_persist=True)
     return att
 
 
