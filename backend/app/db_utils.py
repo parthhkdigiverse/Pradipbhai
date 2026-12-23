@@ -16,6 +16,12 @@ async def _safe_rollback(db: AsyncSession) -> None:
         pass
 
 
+def _is_connection_limit_error(exc: Exception) -> bool:
+    """Return True when MySQL rejects new connections due to hourly/user quota (errno 1226)."""
+    msg = str(exc)
+    return "1226" in msg or "max_connections_per_hour" in msg or "max_user_connections" in msg
+
+
 async def commit_with_handling(
     db: AsyncSession,
     *,
@@ -65,7 +71,19 @@ async def run_read_with_db_retry(
         return await operation(db)
     except HTTPException:
         raise
-    except (OperationalError, DBAPIError, SATimeoutError) as exc:
+    except SATimeoutError as exc:
+        logger.warning("DB pool timeout on read; skipping retry: %s", exc)
+        raise HTTPException(
+            status_code=503,
+            detail="Database is busy right now. Please try again in a moment.",
+        ) from exc
+    except (OperationalError, DBAPIError) as exc:
+        if _is_connection_limit_error(exc):
+            logger.warning("MySQL connection quota reached on read; skipping retry: %s", exc)
+            raise HTTPException(
+                status_code=503,
+                detail="Database connection limit reached temporarily. Please try again shortly.",
+            ) from exc
         logger.warning("Transient DB error on read, retrying once: %s", exc)
         await _safe_rollback(db)
         try:
@@ -108,7 +126,20 @@ async def run_with_db_retry(
             status_code=400,
             detail=f"One or more {entity} fields exceed the allowed length or format.",
         ) from exc
-    except (OperationalError, DBAPIError, SATimeoutError) as exc:
+    except SATimeoutError as exc:
+        await _safe_rollback(db)
+        logger.warning("DB pool timeout saving %s; skipping retry: %s", entity, exc)
+        raise HTTPException(
+            status_code=503,
+            detail="Database is busy right now. Please try again in a moment.",
+        ) from exc
+    except (OperationalError, DBAPIError) as exc:
+        if _is_connection_limit_error(exc):
+            logger.warning("MySQL connection quota reached saving %s; skipping retry: %s", entity, exc)
+            raise HTTPException(
+                status_code=503,
+                detail="Database connection limit reached temporarily. Please try again shortly.",
+            ) from exc
         logger.warning("Transient DB error saving %s, retrying once: %s", entity, exc)
         await _safe_rollback(db)
         try:
