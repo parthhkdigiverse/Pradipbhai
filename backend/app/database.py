@@ -44,21 +44,24 @@ logger = logging.getLogger(__name__)
 # half-closed – producing the "RuntimeError: unable to perform operation on
 # <TCPTransport>; the handler is closed" cascade that kills every endpoint.
 #
-# Strategy chosen: keep a *small* pool that gets recycled very aggressively.
-#   pool_size=5        – never hold more than 5 live sockets
-#   max_overflow=10    – burst headroom
-#   pool_recycle=60    – recycle connections every 60 s (before the server
-#                        kills them at ~120 s on Hostinger free tier)
+# Strategy chosen: keep a *small* LIFO pool tuned to stay well below
+# Hostinger's max_connections_per_hour (500) while recycling before
+# wait_timeout (120 s):
+#   pool_size=3        – keep 3 warm sockets (~114 recycles/hr max)
+#   max_overflow=4     – burst headroom without excessive short-lived sockets
+#   pool_recycle=95    – recycle before 120 s wait_timeout
 #   pool_pre_ping=True – still useful for non-TCP-closed staleness
-#   pool_timeout=30    – don't wait forever for a slot
+#   pool_use_lifo=True – reuse the most recent warm socket first
+#   pool_timeout=20    – don't wait forever for a slot
 # ---------------------------------------------------------------------------
 engine = create_async_engine(
     settings.DATABASE_URL,
     echo=False,
-    pool_size=5,
-    max_overflow=10,
-    pool_recycle=45,
+    pool_size=3,
+    max_overflow=4,
+    pool_recycle=95,
     pool_pre_ping=True,
+    pool_use_lifo=True,
     pool_timeout=20,
     connect_args={"init_command": "SET SESSION wait_timeout=120", "connect_timeout": 10},
 )
