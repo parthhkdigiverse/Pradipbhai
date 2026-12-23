@@ -342,6 +342,27 @@ export const getRoleCategory = (roleStr?: string): string => {
   return 'Staff';
 };
 
+/**
+ * Matches a job against the selected type filter toggles (`Designing`, `Printing`, or both for `Des+Print`).
+ * Selecting `Designing` also includes the design half of `Des+Print` jobs; selecting `Printing`
+ * also includes the printing half of `Des+Print` jobs.
+ */
+const matchesJobTypeFilter = (job: any, selectedTypes: string[]): boolean => {
+  if (!selectedTypes.length) return true;
+  const hasDesign = selectedTypes.includes('Designing');
+  const hasPrint = selectedTypes.includes('Printing');
+  if (hasDesign && hasPrint) {
+    return job.type === 'Des+Print';
+  }
+  if (hasDesign) {
+    return job.type === 'Designing' || (job.type === 'Des+Print' && !isPrintingJob(job));
+  }
+  if (hasPrint) {
+    return job.type === 'Printing' || (job.type === 'Des+Print' && isPrintingJob(job));
+  }
+  return true;
+};
+
 export function JobsPage() {
   const { confirm } = useConfirm();
   const toast = useToast();
@@ -791,15 +812,7 @@ export function JobsPage() {
         (filterStaff === 'Unassigned' ? (!job.teamId && !job.assignedStaffId) : job.teamId === filterStaff);
       const matchProduct = filterProduct === 'All' || job.productId === filterProduct;
       const matchBilling = isEmployee || filterBilling === 'All' || job.paymentStatus === filterBilling;
-      const hasDesignFilter = filterTypes.includes('Designing');
-      const hasPrintFilter = filterTypes.includes('Printing');
-      const matchType =
-        filterTypes.length === 0 ||
-        (hasDesignFilter && hasPrintFilter
-          ? job.type === 'Des+Print'
-          : hasDesignFilter
-          ? job.type === 'Designing'
-          : job.type === 'Printing');
+      const matchType = matchesJobTypeFilter(job, filterTypes);
       
       const matchDateFrom = !filterDateFrom || (job.dueDate && new Date(job.dueDate) >= new Date(filterDateFrom));
       const matchDateTo = !filterDateTo || (job.dueDate && new Date(job.dueDate) <= new Date(filterDateTo));
@@ -902,17 +915,7 @@ export function JobsPage() {
         if (job.status === 'Awaiting Design') return false;
       }
 
-      const hasDesignFilter = filterTypes.includes('Designing');
-      const hasPrintFilter = filterTypes.includes('Printing');
-      const matchType =
-        filterTypes.length === 0 ||
-        (hasDesignFilter && hasPrintFilter
-          ? job.type === 'Des+Print'
-          : hasDesignFilter
-          ? job.type === 'Designing'
-          : job.type === 'Printing');
-
-      return matchType;
+      return matchesJobTypeFilter(job, filterTypes);
     });
 
     return {
