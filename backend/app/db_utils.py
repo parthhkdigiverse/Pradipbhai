@@ -71,7 +71,13 @@ async def run_read_with_db_retry(
         return await operation(db)
     except HTTPException:
         raise
-    except (OperationalError, DBAPIError, SATimeoutError) as exc:
+    except SATimeoutError as exc:
+        logger.warning("DB pool timeout on read; skipping retry: %s", exc)
+        raise HTTPException(
+            status_code=503,
+            detail="Database is busy right now. Please try again in a moment.",
+        ) from exc
+    except (OperationalError, DBAPIError) as exc:
         if _is_connection_limit_error(exc):
             logger.warning("MySQL connection quota reached on read; skipping retry: %s", exc)
             raise HTTPException(
@@ -120,7 +126,14 @@ async def run_with_db_retry(
             status_code=400,
             detail=f"One or more {entity} fields exceed the allowed length or format.",
         ) from exc
-    except (OperationalError, DBAPIError, SATimeoutError) as exc:
+    except SATimeoutError as exc:
+        await _safe_rollback(db)
+        logger.warning("DB pool timeout saving %s; skipping retry: %s", entity, exc)
+        raise HTTPException(
+            status_code=503,
+            detail="Database is busy right now. Please try again in a moment.",
+        ) from exc
+    except (OperationalError, DBAPIError) as exc:
         if _is_connection_limit_error(exc):
             logger.warning("MySQL connection quota reached saving %s; skipping retry: %s", entity, exc)
             raise HTTPException(

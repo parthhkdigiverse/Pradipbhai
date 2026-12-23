@@ -47,8 +47,8 @@ logger = logging.getLogger(__name__)
 # Strategy chosen: keep a *small* LIFO pool tuned to stay well below
 # Hostinger's max_connections_per_hour (500) while recycling before
 # wait_timeout (120 s):
-#   pool_size=3        – keep 3 warm sockets (~114 recycles/hr max)
-#   max_overflow=4     – burst headroom without excessive short-lived sockets
+#   pool_size=5        – keep up to 5 warm sockets (~189 recycles/hr max if all 5 active)
+#   max_overflow=10    – burst headroom (up to 15 concurrent HTTP requests)
 #   pool_recycle=95    – recycle before 120 s wait_timeout
 #   pool_pre_ping=True – still useful for non-TCP-closed staleness
 #   pool_use_lifo=True – reuse the most recent warm socket first
@@ -57,8 +57,8 @@ logger = logging.getLogger(__name__)
 engine = create_async_engine(
     settings.DATABASE_URL,
     echo=False,
-    pool_size=3,
-    max_overflow=4,
+    pool_size=5,
+    max_overflow=10,
     pool_recycle=95,
     pool_pre_ping=True,
     pool_use_lifo=True,

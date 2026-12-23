@@ -6,7 +6,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, delete, and_, or_, update, func
 
-from app.database import get_db
+from app.database import AsyncSessionLocal, get_db
 from app.db_utils import commit_with_handling, run_with_db_retry
 from app.inactivity import mark_staff_active, record_ws_disconnect
 from app.models.chat import ChatMessage
@@ -96,7 +96,6 @@ async def websocket_endpoint(
     websocket: WebSocket,
     user_id: str,
     token: Optional[str] = Query(default=None),
-    db: AsyncSession = Depends(get_db),
 ):
     raw_token = (token or "").strip()
     if not raw_token:
@@ -105,7 +104,8 @@ async def websocket_endpoint(
             raw_token = auth_header[7:].strip()
 
     try:
-        current_user = await resolve_user_from_token(raw_token, db)
+        async with AsyncSessionLocal() as db:
+            current_user = await resolve_user_from_token(raw_token, db)
     except HTTPException:
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Unauthorized")
         return
