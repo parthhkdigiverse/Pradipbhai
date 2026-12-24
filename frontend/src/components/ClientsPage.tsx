@@ -1,4 +1,5 @@
 import { useState, useMemo, Fragment, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { 
   Users, 
   Search, 
@@ -17,7 +18,8 @@ import {
   Activity,
   Calendar,
   Building,
-  AlertCircle
+  AlertCircle,
+  ExternalLink
 } from 'lucide-react';
 import { useSettings } from '../context/SettingsContext';
 import { useData, unifyDesPrintJobs } from '../context/DataContext';
@@ -28,12 +30,16 @@ import { SearchableSelect } from './SearchableSelect';
 import { Pagination } from './Pagination';
 
 export function ClientsPage() {
+  const navigate = useNavigate();
   const { confirm } = useConfirm();
   const toast = useToast();
   const { dateFormat } = useSettings();
   const { 
     clients, 
     jobs,
+    staff,
+    products,
+    setActiveFilterIntent,
     addClient, updateClient, deleteClient,
     currentUserRole, addProject, updateProject, deleteProject, hasPermission 
   } = useData();
@@ -331,9 +337,18 @@ export function ClientsPage() {
     }
   }, [filteredClients.length, itemsPerPage, currentPage]);
 
+  const unifiedJobs = useMemo(() => unifyDesPrintJobs(jobs), [jobs]);
+  const staffNameMap = useMemo(
+    () => new Map((staff || []).map((s: any) => [s.id, s.name])),
+    [staff]
+  );
+  const productNameMap = useMemo(
+    () => new Map((products || []).map((p: any) => [p.id, p.name])),
+    [products]
+  );
+
   const getClientRevenueStats = (client: any) => {
-    if (!client) return { totalRevenue: 0, paidRevenue: 0, pendingRevenue: 0, jobsCount: 0, hasJobs: false };
-    const unifiedJobs = unifyDesPrintJobs(jobs);
+    if (!client) return { totalRevenue: 0, paidRevenue: 0, pendingRevenue: 0, jobsCount: 0, hasJobs: false, jobs: [] as any[] };
     const cJobs = unifiedJobs.filter(j => j && (j.clientId === client.id || j.client_id === client.id));
     const jobsTotal = cJobs.reduce((sum, j) => sum + (Number(j.totalAmount) || 0), 0);
     const jobsPaid = cJobs.reduce((sum, j) => sum + (Number(j.paidAmount) || 0), 0);
@@ -346,7 +361,8 @@ export function ClientsPage() {
       paidRevenue: jobsPaid,
       pendingRevenue,
       jobsCount: cJobs.length,
-      hasJobs: cJobs.length > 0
+      hasJobs: cJobs.length > 0,
+      jobs: cJobs,
     };
   };
 
@@ -413,6 +429,16 @@ export function ClientsPage() {
         <option value="Inactive">Inactive</option>
       </select>
     );
+  };
+
+  const getJobStatusBadgeClass = (jobStatus?: string) => {
+    const s = (jobStatus || '').trim();
+    if (s === 'Completed' || s === 'Done') return 'bg-emerald-100 text-emerald-700 border-emerald-200';
+    if (s === 'Progress' || s === 'In Progress') return 'bg-sky-100 text-sky-700 border-sky-200';
+    if (s === 'Under Review') return 'bg-indigo-100 text-indigo-700 border-indigo-200';
+    if (s === 'Ready for Print') return 'bg-purple-100 text-purple-700 border-purple-200';
+    if (s === 'Hold' || s === 'On Hold') return 'bg-rose-100 text-rose-700 border-rose-200';
+    return 'bg-amber-100 text-amber-800 border-amber-200';
   };
 
   const getProjectStatusBadge = (status: string) => {
@@ -598,18 +624,31 @@ export function ClientsPage() {
                         ) : (
                           <>
                             <td className="px-5 py-4">
-                              <div className="flex items-center gap-2">
-                                <button onClick={() => setExpandedRowId(expandedRowId === client.id ? null : client.id)} className="p-1 text-gray-400 hover:text-primary hover:bg-primary/10 rounded transition-colors">
-                                  {expandedRowId === client.id ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-                                </button>
-                                <div>
-                                  <span className="font-bold text-gray-800 text-sm flex items-center gap-2">
-                                    <div className={`w-3 h-3 rounded-full shadow-inner shrink-0 ${client.trafficLight === 'Red' ? 'bg-rose-500' : client.trafficLight === 'Yellow' ? 'bg-amber-400' : 'bg-emerald-500'}`} title={`Payment Status: ${client.trafficLight}`}></div>
-                                    {client.company}
-                                  </span>
-                                  <span className="text-[11px] text-gray-500 font-medium block mt-0.5">{client.projects?.length || 0} active projects</span>
-                                </div>
-                              </div>
+                              {(() => {
+                                const rev = getClientRevenueStats(client);
+                                const isExpanded = expandedRowId === client.id;
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={() => setExpandedRowId(isExpanded ? null : client.id)}
+                                    title="Click to view client jobs & projects"
+                                    className="flex items-center gap-2 text-left group cursor-pointer"
+                                  >
+                                    <span className="p-1 text-gray-400 group-hover:text-primary group-hover:bg-primary/10 rounded transition-colors">
+                                      {isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                                    </span>
+                                    <div>
+                                      <span className="font-bold text-gray-800 group-hover:text-primary transition-colors text-sm flex items-center gap-2">
+                                        <div className={`w-3 h-3 rounded-full shadow-inner shrink-0 ${client.trafficLight === 'Red' ? 'bg-rose-500' : client.trafficLight === 'Yellow' ? 'bg-amber-400' : 'bg-emerald-500'}`} title={`Payment Status: ${client.trafficLight}`}></div>
+                                        {client.company}
+                                      </span>
+                                      <span className="text-[11px] text-gray-500 font-medium block mt-0.5">
+                                        {rev.jobsCount} job{rev.jobsCount === 1 ? '' : 's'} • {client.projects?.length || 0} active projects
+                                      </span>
+                                    </div>
+                                  </button>
+                                );
+                              })()}
                             </td>
                             <td className="px-5 py-4">
                               <div className="flex flex-col">
@@ -710,37 +749,125 @@ export function ClientsPage() {
                         )}
                       </tr>
 
-                      {/* Expandable Project List */}
-                      {expandedRowId === client.id && (
+                      {/* Expandable Client Jobs & Projects List */}
+                      {expandedRowId === client.id && (() => {
+                        const rev = getClientRevenueStats(client);
+                        return (
                         <tr className="bg-white/40">
                           <td colSpan={6} className="px-8 py-6 border-b border-white/20">
                             <div className="flex flex-col gap-5">
                               {/* Client Financial & Billing Summary Card */}
-                              {(() => {
-                                const rev = getClientRevenueStats(client);
-                                return (
-                                  <div className="bg-white/80 border border-white/80 rounded-2xl p-4 shadow-2xs grid grid-cols-2 sm:grid-cols-4 gap-4">
-                                    <div>
-                                      <span className="text-[10px] font-bold text-gray-500 uppercase tracking-wider block">Total Billed</span>
-                                      <span className="text-base font-extrabold text-gray-800">₹{rev.totalRevenue.toLocaleString()}</span>
-                                    </div>
-                                    <div>
-                                      <span className="text-[10px] font-bold text-emerald-600 uppercase tracking-wider block">Total Paid</span>
-                                      <span className="text-base font-extrabold text-emerald-600">₹{rev.paidRevenue.toLocaleString()}</span>
-                                    </div>
-                                    <div>
-                                      <span className="text-[10px] font-bold text-amber-600 uppercase tracking-wider block">Balance Pending</span>
-                                      <span className={`text-base font-extrabold ${rev.pendingRevenue > 0 ? 'text-amber-600' : 'text-gray-400'}`}>
-                                        ₹{rev.pendingRevenue.toLocaleString()}
-                                      </span>
-                                    </div>
-                                    <div>
-                                      <span className="text-[10px] font-bold text-indigo-600 uppercase tracking-wider block">Linked Jobs</span>
-                                      <span className="text-base font-extrabold text-indigo-600">{rev.jobsCount} Jobs</span>
-                                    </div>
+                              <div className="bg-white/80 border border-white/80 rounded-2xl p-4 shadow-2xs grid grid-cols-2 sm:grid-cols-4 gap-4">
+                                <div>
+                                  <span className="text-[10px] font-bold text-gray-500 uppercase tracking-wider block">Total Billed</span>
+                                  <span className="text-base font-extrabold text-gray-800">₹{rev.totalRevenue.toLocaleString()}</span>
+                                </div>
+                                <div>
+                                  <span className="text-[10px] font-bold text-emerald-600 uppercase tracking-wider block">Total Paid</span>
+                                  <span className="text-base font-extrabold text-emerald-600">₹{rev.paidRevenue.toLocaleString()}</span>
+                                </div>
+                                <div>
+                                  <span className="text-[10px] font-bold text-amber-600 uppercase tracking-wider block">Balance Pending</span>
+                                  <span className={`text-base font-extrabold ${rev.pendingRevenue > 0 ? 'text-amber-600' : 'text-gray-400'}`}>
+                                    ₹{rev.pendingRevenue.toLocaleString()}
+                                  </span>
+                                </div>
+                                <div>
+                                  <span className="text-[10px] font-bold text-indigo-600 uppercase tracking-wider block">Linked Jobs</span>
+                                  <span className="text-base font-extrabold text-indigo-600">{rev.jobsCount} Jobs</span>
+                                </div>
+                              </div>
+
+                              {/* Client Jobs List */}
+                              <div className="flex flex-col gap-3">
+                                <div className="flex items-center justify-between">
+                                  <h4 className="text-sm font-bold text-gray-800 flex items-center gap-2">
+                                    <Briefcase className="w-4 h-4 text-indigo-600" /> Client Jobs ({rev.jobsCount})
+                                  </h4>
+                                  {rev.jobsCount > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setActiveFilterIntent({ page: 'jobs', filters: { client: client.id } });
+                                        navigate('/jobs');
+                                      }}
+                                      className="text-xs font-semibold text-indigo-600 hover:text-indigo-700 flex items-center gap-1 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1 rounded-lg transition-colors cursor-pointer"
+                                    >
+                                      Open in Jobs <ExternalLink className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                </div>
+
+                                {rev.jobs.length > 0 ? (
+                                  <div className="bg-white/75 border border-white/80 rounded-xl overflow-x-auto shadow-2xs">
+                                    <table className="w-full text-left border-collapse">
+                                      <thead>
+                                        <tr className="border-b border-gray-200/70 bg-gray-50/70 text-[10px] font-bold uppercase tracking-wider text-gray-500">
+                                          <th className="py-2.5 px-4">Job Title</th>
+                                          <th className="py-2.5 px-3">Type</th>
+                                          <th className="py-2.5 px-3">Assigned To</th>
+                                          <th className="py-2.5 px-3">Status</th>
+                                          <th className="py-2.5 px-3">Due Date</th>
+                                          <th className="py-2.5 px-4 text-right">Amount / Billing</th>
+                                        </tr>
+                                      </thead>
+                                      <tbody className="divide-y divide-gray-100 text-xs">
+                                        {rev.jobs.map((job: any) => {
+                                          const totalAmt = Number(job.totalAmount) || 0;
+                                          const paidAmt = Number(job.paidAmount) || 0;
+                                          const pendingAmt = Math.max(0, totalAmt - paidAmt);
+                                          const assignedStaffId = job.teamId || job.assignedStaffId || job.assigned_staff_id || job.designJob?.teamId || job.designJob?.assignedStaffId;
+                                          const assignedName = staffNameMap.get(assignedStaffId) || 'Unassigned';
+                                          const prodName = productNameMap.get(job.productId);
+                                          const displayStatus = job.status === 'Progress' ? 'In Progress' : (job.status || 'Pending');
+                                          return (
+                                            <tr key={job.id} className="hover:bg-white/80 transition-colors">
+                                              <td className="py-2.5 px-4">
+                                                <div className="font-bold text-gray-800">{job.title || 'Untitled Job'}</div>
+                                                {prodName && <div className="text-[11px] text-gray-500">{prodName}</div>}
+                                              </td>
+                                              <td className="py-2.5 px-3">
+                                                <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold text-white ${
+                                                  job.type === 'Designing' ? 'bg-emerald-500' : job.type === 'Des+Print' ? 'bg-purple-600' : 'bg-primary'
+                                                }`}>
+                                                  {job.type === 'Des+Print' ? 'Des + Print' : (job.type || 'Job')}
+                                                </span>
+                                              </td>
+                                              <td className="py-2.5 px-3 text-gray-700 font-medium">{assignedName}</td>
+                                              <td className="py-2.5 px-3">
+                                                <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${getJobStatusBadgeClass(job.status)}`}>
+                                                  {displayStatus}
+                                                </span>
+                                              </td>
+                                              <td className="py-2.5 px-3 text-gray-600 font-medium">
+                                                {job.dueDate ? formatDate(job.dueDate, dateFormat) : '—'}
+                                              </td>
+                                              <td className="py-2.5 px-4 text-right">
+                                                <div className="font-bold text-gray-800">₹{totalAmt.toLocaleString()}</div>
+                                                {totalAmt > 0 && (
+                                                  <div className="text-[10px] font-semibold">
+                                                    {pendingAmt === 0 ? (
+                                                      <span className="text-emerald-600">Paid</span>
+                                                    ) : paidAmt > 0 ? (
+                                                      <span className="text-amber-600">₹{pendingAmt.toLocaleString()} pending</span>
+                                                    ) : (
+                                                      <span className="text-rose-600">Unpaid</span>
+                                                    )}
+                                                  </div>
+                                                )}
+                                              </td>
+                                            </tr>
+                                          );
+                                        })}
+                                      </tbody>
+                                    </table>
                                   </div>
-                                );
-                              })()}
+                                ) : (
+                                  <div className="bg-white/40 border border-white/50 rounded-xl p-4 text-center">
+                                    <p className="text-xs text-gray-500 font-medium">No jobs linked to this client yet.</p>
+                                  </div>
+                                )}
+                              </div>
 
                               <div className="flex items-center justify-between mb-1">
                                 <h4 className="text-sm font-bold text-gray-800 flex items-center gap-2">
@@ -818,7 +945,8 @@ export function ClientsPage() {
                             </div>
                           </td>
                         </tr>
-                      )}
+                        );
+                      })()}
                     </Fragment>
                   ))
                 )}
