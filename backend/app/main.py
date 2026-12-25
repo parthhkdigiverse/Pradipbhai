@@ -4,9 +4,10 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError, SQLAlchemyError, TimeoutError as SATimeoutError
+from pymongo.errors import AutoReconnect, ConnectionFailure, PyMongoError, ServerSelectionTimeoutError
+
 from app.config import settings
-from app.database import init_db, AsyncSessionLocal
+from app.database import close_db, get_mongo_db, init_db
 from app.sync_state import get_sync_version, bump_sync_version
 
 logger = logging.getLogger(__name__)
@@ -34,6 +35,7 @@ from app.api.projects import router as projects_router
 from app.api.employee_of_month import router as employee_of_month_router
 from app.api.settings import router as settings_router
 
+
 # Lifespan event handler for startup/shutdown
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -46,10 +48,10 @@ async def lifespan(app: FastAPI):
         from app.api.attendance import sync_auto_absent_records
         while True:
             try:
-                async with AsyncSessionLocal() as session:
-                    created = await sync_auto_absent_records(session, force=True)
-                    if created > 0:
-                        bump_sync_version("attendance")
+                db = get_mongo_db()
+                created = await sync_auto_absent_records(db, force=True)
+                if created > 0:
+                    bump_sync_version("attendance")
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -61,8 +63,8 @@ async def lifespan(app: FastAPI):
         await asyncio.sleep(5)
         while True:
             try:
-                async with AsyncSessionLocal() as session:
-                    await sync_server_inactivity_punch_outs(session)
+                db = get_mongo_db()
+                await sync_server_inactivity_punch_outs(db)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -81,12 +83,14 @@ async def lifespan(app: FastAPI):
                 await task
             except asyncio.CancelledError:
                 pass
+        await close_db()
+
 
 app = FastAPI(
     title="Alpha Creative CRM/ERP API",
-    description="FastAPI Backend for Alpha Creative CRM with MySQL & Real-time Chat",
+    description="FastAPI Backend for Alpha Creative CRM with MongoDB & Real-time Chat",
     version="1.0.0",
-    lifespan=lifespan
+    lifespan=lifespan,
 )
 
 # CORS Configuration - Wildcard (JWT Bearer tokens don't need allow_credentials=True)
@@ -99,41 +103,28 @@ app.add_middleware(
 )
 
 
-@app.exception_handler(OperationalError)
-@app.exception_handler(InterfaceError)
-@app.exception_handler(DBAPIError)
-@app.exception_handler(SATimeoutError)
-async def sqlalchemy_operational_exception_handler(request: Request, exc: SQLAlchemyError):
-    """Return structured JSON on transient database connection errors."""
+@app.exception_handler(ConnectionFailure)
+@app.exception_handler(ServerSelectionTimeoutError)
+@app.exception_handler(AutoReconnect)
+async def mongo_transient_exception_handler(request: Request, exc: PyMongoError):
+    """Return structured JSON on transient MongoDB connection errors."""
     method = getattr(request, "method", "WS")
     path = getattr(getattr(request, "url", None), "path", "-")
-    is_transient_conn = (
-        isinstance(exc, (OperationalError, InterfaceError, SATimeoutError))
-        or getattr(exc, "connection_invalidated", False)
-    )
-    if is_transient_conn:
-        logger.exception("Database operational/connection error on %s %s: %s", method, path, exc)
-        if not hasattr(request, "method"):
-            return None
-        return JSONResponse(
-            status_code=503,
-            content={"detail": "Database connection was interrupted. Please try again."},
-        )
-    logger.exception("Database error on %s %s: %s", method, path, exc)
+    logger.exception("MongoDB connection error on %s %s: %s", method, path, exc)
     if not hasattr(request, "method"):
         return None
     return JSONResponse(
-        status_code=500,
-        content={"detail": "Database error occurred while processing the request."},
+        status_code=503,
+        content={"detail": "Database connection was interrupted. Please try again."},
     )
 
 
-@app.exception_handler(SQLAlchemyError)
-async def sqlalchemy_exception_handler(request: Request, exc: SQLAlchemyError):
-    """Return structured JSON on unhandled SQLAlchemy errors."""
+@app.exception_handler(PyMongoError)
+async def mongo_exception_handler(request: Request, exc: PyMongoError):
+    """Return structured JSON on unhandled MongoDB errors."""
     method = getattr(request, "method", "WS")
     path = getattr(getattr(request, "url", None), "path", "-")
-    logger.exception("Database error on %s %s: %s", method, path, exc)
+    logger.exception("MongoDB error on %s %s: %s", method, path, exc)
     if not hasattr(request, "method"):
         return None
     return JSONResponse(
@@ -155,6 +146,7 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
         content={"detail": "Internal server error. Please try again."},
     )
 
+
 # In-Memory Sync Version Middleware
 # Automatically increments revision in RAM whenever any user creates/updates/deletes data
 @app.middleware("http")
@@ -173,6 +165,7 @@ async def sync_version_middleware(request: Request, call_next):
                 except Exception:
                     pass
     return response
+
 
 from app.api.deps import get_current_user
 
@@ -194,37 +187,39 @@ app.include_router(products_router, prefix="/api", dependencies=[Depends(get_cur
 app.include_router(permissions_router, prefix="/api/permissions", dependencies=[Depends(get_current_user)])
 app.include_router(restrictions_router, prefix="/api", dependencies=[Depends(get_current_user)])
 app.include_router(chat_router, prefix="/api", dependencies=[Depends(get_current_user)])
-app.include_router(chat_ws_router, prefix="/api") # No HTTPBearer auth dependency for WebSocket
+app.include_router(chat_ws_router, prefix="/api")
 app.include_router(field_duties_router, prefix="/api", dependencies=[Depends(get_current_user)])
 app.include_router(projects_router, prefix="/api", dependencies=[Depends(get_current_user)])
 app.include_router(employee_of_month_router, prefix="/api", dependencies=[Depends(get_current_user)])
 app.include_router(settings_router, prefix="/api", dependencies=[Depends(get_current_user)])
+
 
 @app.get("/api/health")
 async def health_check():
     return {
         "status": "online",
         "app": "Alpha Creative CRM/ERP API",
-        "database": settings.DB_NAME,
-        "host": settings.DB_HOST
+        "database": settings.MONGO_DB,
+        "driver": "mongodb",
     }
+
 
 @app.get("/api/sync/version")
 async def get_sync_status():
     """
     Ultra-lightweight endpoint for client apps to check if data changed.
-    Reads strictly from RAM (0 SQL queries, 0 DB connection overhead).
+    Reads strictly from RAM (0 DB queries, 0 DB connection overhead).
     """
     return get_sync_version()
 
-# -------------------------------------------------------------
+
 # Production Frontend SPA Static Serving (for Electron / Monolith)
-# -------------------------------------------------------------
 import sys
 from pathlib import Path
 from fastapi import HTTPException
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
+
 
 def get_frontend_dist() -> Path | None:
     candidates = []
@@ -242,6 +237,7 @@ def get_frontend_dist() -> Path | None:
             return candidate
     return None
 
+
 frontend_dist = get_frontend_dist()
 
 if frontend_dist:
@@ -253,11 +249,11 @@ if frontend_dist:
     async def serve_spa_frontend(full_path: str):
         if full_path.startswith("api") or full_path.startswith("docs") or full_path.startswith("openapi.json"):
             raise HTTPException(status_code=404, detail="Not Found")
-        
+
         target_file = frontend_dist / full_path
         if full_path and target_file.is_file():
             return FileResponse(target_file)
-        
+
         index_file = frontend_dist / "index.html"
         if index_file.is_file():
             return FileResponse(index_file)

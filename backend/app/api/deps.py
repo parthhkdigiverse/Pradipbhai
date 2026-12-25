@@ -3,17 +3,15 @@ from typing import Iterable, Optional
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from jose import JWTError, jwt
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from pymongo.asynchronous.database import AsyncDatabase
 
-from app.database import get_db
-from app.db_utils import run_read_with_db_retry
+from app.database import COLL_PERMISSIONS, COLL_RESTRICTIONS, COLL_STAFF, get_db
+from app.db_utils import find_one_doc
 from app.config import settings
 from app.models.staff import Staff
-from app.models.permission import RolePermission
-from app.models.restriction import AccessRestriction
 
 security = HTTPBearer(auto_error=False)
+
 
 # Synthetic super admin object (no DB row needed)
 class SuperAdminUser:
@@ -28,8 +26,9 @@ class SuperAdminUser:
     base_salary = None
     password = None
 
-async def resolve_user_from_token(token: str, db: AsyncSession) -> Staff:
-    """Decode a JWT string and return the active Staff (or SuperAdminUser), or raise HTTPException."""
+
+def decode_jwt_claims_without_db(token: str) -> dict:
+    """Validate JWT signature/expiry without opening a DB connection (for lightweight heartbeats/fallbacks)."""
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Could not validate credentials",
@@ -38,27 +37,48 @@ async def resolve_user_from_token(token: str, db: AsyncSession) -> Staff:
     clean_token = (token or "").strip()
     if not clean_token:
         raise credentials_exception
-
     try:
         payload = jwt.decode(clean_token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
-        user_id: str = payload.get("sub")
+        user_id: Optional[str] = payload.get("sub")
         if not user_id:
             raise credentials_exception
+        return payload
     except JWTError:
         raise credentials_exception
 
+
+async def get_current_user_id_from_jwt(
+    credentials: HTTPAuthorizationCredentials = Depends(security),
+) -> str:
+    if not credentials or not credentials.credentials:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Could not validate credentials",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    payload = decode_jwt_claims_without_db(credentials.credentials)
+    return str(payload["sub"])
+
+
+async def resolve_user_from_token(token: str, db: AsyncDatabase) -> Staff:
+    """Decode a JWT string and return the active Staff (or SuperAdminUser), or raise HTTPException."""
+    credentials_exception = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Could not validate credentials",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+    payload = decode_jwt_claims_without_db(token)
+    user_id = str(payload.get("sub") or "")
+
     if user_id == "super-admin":
-        return SuperAdminUser()
+        return SuperAdminUser()  # type: ignore[return-value]
 
-    async def _fetch_user(session: AsyncSession):
-        res = await session.execute(select(Staff).where(Staff.id == user_id))
-        return res.scalar_one_or_none()
-
-    user = await run_read_with_db_retry(db, _fetch_user)
-    if user is None:
+    user_doc = await find_one_doc(db, COLL_STAFF, {"id": user_id}, entity="staff account")
+    if user_doc is None:
         raise credentials_exception
 
-    if user.status and user.status.lower() == "inactive":
+    user = Staff.from_doc(user_doc)
+    if user.status and str(user.status).lower() == "inactive":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Account is inactive.",
@@ -69,7 +89,7 @@ async def resolve_user_from_token(token: str, db: AsyncSession) -> Staff:
 
 async def get_current_user(
     credentials: HTTPAuthorizationCredentials = Depends(security),
-    db: AsyncSession = Depends(get_db)
+    db: AsyncDatabase = Depends(get_db),
 ) -> Staff:
     if not credentials or not credentials.credentials:
         raise HTTPException(
@@ -88,7 +108,7 @@ def is_admin_or_manager(user: Staff) -> bool:
     return (getattr(user, "role", "") or "").strip().lower() in ("admin", "manager")
 
 
-async def check_user_permission(user: Staff, action: str, db: AsyncSession) -> bool:
+async def check_user_permission(user: Staff, action: str, db: AsyncDatabase) -> bool:
     """Resolve permission matching frontend priority: individual Staff override -> RolePermission DB -> DEFAULT_PERMISSIONS."""
     if is_admin_user(user):
         perms = getattr(user, "permissions", None)
@@ -103,13 +123,9 @@ async def check_user_permission(user: Staff, action: str, db: AsyncSession) -> b
     role = (getattr(user, "role", "") or "Employee").strip() or "Employee"
     perm_id = f"perm-{role}-{action.replace(' ', '-').replace('/', '-')}"
 
-    async def _fetch_perm(session: AsyncSession):
-        res = await session.execute(select(RolePermission).where(RolePermission.id == perm_id))
-        return res.scalars().first()
-
-    rec = await run_read_with_db_retry(db, _fetch_perm)
+    rec = await find_one_doc(db, COLL_PERMISSIONS, {"id": perm_id}, entity="permission")
     if rec is not None:
-        return bool(rec.allowed)
+        return bool(rec.get("allowed"))
 
     from app.api.permissions import DEFAULT_PERMISSIONS
     role_defaults = DEFAULT_PERMISSIONS.get(role, DEFAULT_PERMISSIONS.get("Employee", {}))
@@ -118,7 +134,7 @@ async def check_user_permission(user: Staff, action: str, db: AsyncSession) -> b
     return False
 
 
-async def check_any_permission(user: Staff, actions: Iterable[str], db: AsyncSession) -> bool:
+async def check_any_permission(user: Staff, actions: Iterable[str], db: AsyncDatabase) -> bool:
     for act in actions:
         if await check_user_permission(user, act, db):
             return True
@@ -129,7 +145,7 @@ def require_permission(*actions: str):
     """FastAPI dependency requiring the current user to hold at least one of the specified permissions."""
     async def _guard(
         current_user: Staff = Depends(get_current_user),
-        db: AsyncSession = Depends(get_db),
+        db: AsyncDatabase = Depends(get_db),
     ) -> Staff:
         if not await check_any_permission(current_user, actions, db):
             raise HTTPException(
@@ -173,7 +189,7 @@ def is_within_time_window(now_hhmm: str, start_hhmm: str, end_hhmm: str) -> bool
 async def enforce_access_restrictions(
     request: Request,
     user: Staff,
-    db: AsyncSession,
+    db: AsyncDatabase,
     pincode: Optional[str] = None,
     check_time: bool = True,
     check_geo: bool = True,
@@ -183,13 +199,12 @@ async def enforce_access_restrictions(
     if is_admin_user(user):
         return
 
-    res_result = await db.execute(select(AccessRestriction).where(AccessRestriction.id == "default"))
-    restriction = res_result.scalar_one_or_none()
+    restriction = await find_one_doc(db, COLL_RESTRICTIONS, {"id": "default"}, entity="access restrictions")
     if not restriction:
         return
 
     # 1. IP Allowlist Check
-    allowed_ips = {str(ip).strip() for ip in (restriction.ip_whitelist or []) if str(ip).strip()}
+    allowed_ips = {str(ip).strip() for ip in (restriction.get("ip_whitelist") or []) if str(ip).strip()}
     if allowed_ips:
         client_ip = extract_client_ip(request)
         if client_ip not in allowed_ips:
@@ -199,19 +214,32 @@ async def enforce_access_restrictions(
             )
 
     # 2. Time Window Check
-    if check_time and restriction.enable_time_restrictions and restriction.start_time and restriction.end_time:
+    if (
+        check_time
+        and restriction.get("enable_time_restrictions")
+        and restriction.get("start_time")
+        and restriction.get("end_time")
+    ):
         now_str = datetime.now().strftime("%H:%M")
-        if not is_within_time_window(now_str, restriction.start_time.strip(), restriction.end_time.strip()):
+        if not is_within_time_window(
+            now_str,
+            str(restriction["start_time"]).strip(),
+            str(restriction["end_time"]).strip(),
+        ):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Access Denied: Cannot {action_label} outside allowed server hours ({restriction.start_time} to {restriction.end_time}).",
+                detail=(
+                    f"Access Denied: Cannot {action_label} outside allowed server hours "
+                    f"({restriction['start_time']} to {restriction['end_time']})."
+                ),
             )
 
     # 3. Geo Pincode Check
-    if check_geo and restriction.enable_geo_restrictions and restriction.allowed_pincodes and len(restriction.allowed_pincodes) > 0:
+    allowed_pincodes = restriction.get("allowed_pincodes") or []
+    if check_geo and restriction.get("enable_geo_restrictions") and len(allowed_pincodes) > 0:
         allowed_codes = {
             str(p["code"] if isinstance(p, dict) else p).strip()
-            for p in restriction.allowed_pincodes
+            for p in allowed_pincodes
             if (p.get("code") if isinstance(p, dict) else p) is not None
         }
         provided_pincode = (pincode or "").strip()

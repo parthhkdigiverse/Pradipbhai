@@ -3,14 +3,11 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Request
 from pydantic import BaseModel
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func
+from pymongo.asynchronous.database import AsyncDatabase
 from jose import jwt
 
-from app.database import get_db
-from app.db_utils import run_with_db_retry
-from app.models.staff import Staff
-from app.models.restriction import AccessRestriction
+from app.database import COLL_RESTRICTIONS, COLL_STAFF, get_db
+from app.db_utils import ci_exact_regex, find_all_docs, find_one_doc, update_doc
 from app.config import settings
 from app.security import hash_password, verify_password, encrypt_password_for_admin
 from app.api.deps import extract_client_ip, is_within_time_window
@@ -21,14 +18,17 @@ _is_within_time_window = is_within_time_window
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
+
 class LoginRequest(BaseModel):
     email: str
     password: str
     pincode: Optional[str] = None
 
+
 class LoginResponse(BaseModel):
     token: str
     user: dict
+
 
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
     to_encode = data.copy()
@@ -37,41 +37,37 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
     else:
         expire = datetime.now(timezone.utc) + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
     to_encode.update({"exp": expire})
-    encoded_jwt = jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
-    return encoded_jwt
-
+    return jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
 
 @router.get("/restrictions-policy")
-async def get_public_restrictions_policy(db: AsyncSession = Depends(get_db)):
+async def get_public_restrictions_policy(db: AsyncDatabase = Depends(get_db)):
     """Expose non-sensitive restriction flags so LoginPage knows whether to prompt for PIN code."""
-    async def _fetch(session: AsyncSession) -> dict:
-        res_result = await session.execute(select(AccessRestriction).where(AccessRestriction.id == "default"))
-        restriction = res_result.scalar_one_or_none()
-        if not restriction:
-            return {
-                "enableGeoRestrictions": False,
-                "enableTimeRestrictions": False,
-            }
+    restriction = await find_one_doc(db, COLL_RESTRICTIONS, {"id": "default"}, entity="restrictions policy")
+    if not restriction:
         return {
-            "enableGeoRestrictions": bool(
-                restriction.enable_geo_restrictions
-                and restriction.allowed_pincodes
-                and len(restriction.allowed_pincodes) > 0
-            ),
-            "enableTimeRestrictions": bool(restriction.enable_time_restrictions),
+            "enableGeoRestrictions": False,
+            "enableTimeRestrictions": False,
         }
-
-    return await run_with_db_retry(db, _fetch, entity="restrictions policy")
+    return {
+        "enableGeoRestrictions": bool(
+            restriction.get("enable_geo_restrictions")
+            and restriction.get("allowed_pincodes")
+            and len(restriction.get("allowed_pincodes") or []) > 0
+        ),
+        "enableTimeRestrictions": bool(restriction.get("enable_time_restrictions")),
+    }
 
 
 @router.post("/login", response_model=LoginResponse)
-async def login(req: LoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
+async def login(req: LoginRequest, request: Request, db: AsyncDatabase = Depends(get_db)):
     clean_email = req.email.strip().lower()
 
-    # ── Super Admin bypass (works even if DB is empty) ──────────────────
-    if (clean_email == settings.SUPER_ADMIN_EMAIL.strip().lower() and
-            req.password.strip() == settings.SUPER_ADMIN_PASSWORD.strip()):
+    # Super Admin bypass (works even if DB is empty)
+    if (
+        clean_email == settings.SUPER_ADMIN_EMAIL.strip().lower()
+        and req.password.strip() == settings.SUPER_ADMIN_PASSWORD.strip()
+    ):
         access_token = create_access_token(
             data={"sub": "super-admin", "role": "Admin", "email": clean_email}
         )
@@ -83,76 +79,84 @@ async def login(req: LoginRequest, request: Request, db: AsyncSession = Depends(
                 "email": clean_email,
                 "role": "Admin",
                 "status": "Active",
-                "permissions": None
-            }
+                "permissions": None,
+            },
         }
-    # ────────────────────────────────────────────────────────────────────
 
-    async def _authenticate(session: AsyncSession) -> dict:
-        result = await session.execute(select(Staff).where(func.lower(func.trim(Staff.email)) == clean_email))
-        matches = result.scalars().all()
-        if len(matches) > 1:
-            logging.getLogger(__name__).warning("Duplicate staff rows detected for email '%s' (%d matches)", clean_email, len(matches))
-            active_matches = [m for m in matches if not (m.status and m.status.lower() == "inactive")]
-            staff_member = active_matches[0] if active_matches else matches[0]
-        else:
-            staff_member = matches[0] if matches else None
+    matches = await find_all_docs(
+        db,
+        COLL_STAFF,
+        {"email": ci_exact_regex(clean_email)},
+        entity="login",
+    )
+    if len(matches) > 1:
+        logging.getLogger(__name__).warning(
+            "Duplicate staff rows detected for email '%s' (%d matches)", clean_email, len(matches)
+        )
+        active_matches = [m for m in matches if str(m.get("status") or "").lower() != "inactive"]
+        staff_member = active_matches[0] if active_matches else matches[0]
+    else:
+        staff_member = matches[0] if matches else None
 
-        # Only registered staff members in the DB can log in
-        if not staff_member:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Access Denied: Only registered staff members can log in."
-            )
-
-        if staff_member.status and staff_member.status.lower() == "inactive":
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Account is inactive. Please contact system administrator."
-            )
-
-        # Validate password strictly (blank/NULL stored passwords cannot log in)
-        is_valid, needs_rehash = verify_password(req.password, staff_member.password)
-        if not is_valid:
-            if not staff_member.password or not staff_member.password.strip():
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Account has no password configured. Please contact an administrator."
-                )
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid email or password."
-            )
-
-        if needs_rehash:
-            staff_member.password = hash_password(req.password)
-            staff_member.encrypted_password = encrypt_password_for_admin(req.password)
-            try:
-                await session.commit()
-            except Exception as exc:
-                await session.rollback()
-                logging.getLogger(__name__).warning("Deferred password rehash commit for %s: %s", staff_member.id, exc)
-
-        # Login remains accessible from anywhere (e.g. applying for leave from home);
-        # IP, time window, and geo PIN code restrictions are enforced on Punch In/Out in attendance.py.
-        access_token = create_access_token(
-            data={"sub": str(staff_member.id), "role": staff_member.role or "Employee", "email": staff_member.email}
+    if not staff_member:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Access Denied: Only registered staff members can log in.",
         )
 
-        return {
-            "token": access_token,
-            "user": {
-                "id": staff_member.id,
-                "name": staff_member.name,
-                "email": staff_member.email,
-                "role": staff_member.role or "Employee",
-                "status": staff_member.status,
-                "permissions": staff_member.permissions,
-                "officeStartTime": staff_member.office_start_time,
-                "office_start_time": staff_member.office_start_time,
-                "officeEndTime": staff_member.office_end_time,
-                "office_end_time": staff_member.office_end_time
-            }
-        }
+    if str(staff_member.get("status") or "").lower() == "inactive":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account is inactive. Please contact system administrator.",
+        )
 
-    return await run_with_db_retry(db, _authenticate, entity="login")
+    stored_pw = staff_member.get("password")
+    is_valid, needs_rehash = verify_password(req.password, stored_pw)
+    if not is_valid:
+        if not stored_pw or not str(stored_pw).strip():
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Account has no password configured. Please contact an administrator.",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password.",
+        )
+
+    if needs_rehash:
+        try:
+            await update_doc(
+                db,
+                COLL_STAFF,
+                {"id": staff_member["id"]},
+                {
+                    "password": hash_password(req.password),
+                    "encrypted_password": encrypt_password_for_admin(req.password),
+                },
+                entity="login password rehash",
+            )
+        except Exception as exc:
+            logging.getLogger(__name__).warning(
+                "Deferred password rehash notice for %s: %s", staff_member.get("id"), exc
+            )
+
+    staff_role = staff_member.get("role") or "Employee"
+    access_token = create_access_token(
+        data={"sub": str(staff_member["id"]), "role": staff_role, "email": staff_member.get("email")}
+    )
+
+    return {
+        "token": access_token,
+        "user": {
+            "id": staff_member["id"],
+            "name": staff_member.get("name"),
+            "email": staff_member.get("email"),
+            "role": staff_role,
+            "status": staff_member.get("status"),
+            "permissions": staff_member.get("permissions"),
+            "officeStartTime": staff_member.get("office_start_time"),
+            "office_start_time": staff_member.get("office_start_time"),
+            "officeEndTime": staff_member.get("office_end_time"),
+            "office_end_time": staff_member.get("office_end_time"),
+        },
+    }

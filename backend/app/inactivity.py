@@ -1,20 +1,20 @@
 import copy
+import fcntl
+import json
 import logging
+import os
+import re
+import tempfile
 import time
 import uuid
 from datetime import datetime, time as dt_time, timedelta, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm.attributes import flag_modified
+from pymongo.asynchronous.database import AsyncDatabase
 
 from app.cache import get_cache, get_redis_client, invalidate_cache, set_cache
-from app.models.attendance import Attendance
-from app.models.job import Job
-from app.models.setting import SystemSetting
-from app.models.staff import Staff
-from app.models.worklog import WorkLog
+from app.database import COLL_ATTENDANCE, COLL_JOBS, COLL_SETTINGS, COLL_STAFF, COLL_WORKLOGS
+from app.db_utils import find_all_docs, find_one_doc, insert_doc, update_doc, utc_now
 from app.sync_state import bump_sync_version
 
 logger = logging.getLogger(__name__)
@@ -28,6 +28,39 @@ _server_boot_at: float = time.time()
 _last_active_at: Dict[str, float] = {}
 _heartbeat_capable: Set[str] = set()
 _last_cache_persist: Dict[str, float] = {}
+_PRESENCE_FILE_DIR = os.path.join(tempfile.gettempdir(), "alpha_presence")
+
+
+def _safe_presence_path(staff_id: str) -> str:
+    safe = re.sub(r"[^a-zA-Z0-9._-]", "_", staff_id)
+    return os.path.join(_PRESENCE_FILE_DIR, f"{safe}.json")
+
+
+def _write_file_presence(staff_id: str, ts: float, from_heartbeat: bool) -> None:
+    try:
+        os.makedirs(_PRESENCE_FILE_DIR, exist_ok=True)
+        path = _safe_presence_path(staff_id)
+        payload = {"ts": float(ts), "hb": bool(from_heartbeat or staff_id in _heartbeat_capable)}
+        tmp_path = f"{path}.{os.getpid()}.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f)
+        os.replace(tmp_path, path)
+    except Exception:
+        pass
+
+
+def _read_file_presence(staff_id: str) -> Tuple[Optional[float], bool]:
+    try:
+        path = _safe_presence_path(staff_id)
+        if not os.path.exists(path):
+            return None, False
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict) and data.get("ts") is not None:
+            return float(data["ts"]), bool(data.get("hb"))
+    except Exception:
+        pass
+    return None, False
 
 
 def _is_field_duty_job_id(job_id: Optional[str]) -> bool:
@@ -105,6 +138,7 @@ async def mark_staff_active(
     last_saved = _last_cache_persist.get(clean_id, 0.0)
     if force_persist or from_heartbeat or (now - last_saved) >= 30.0:
         _last_cache_persist[clean_id] = now
+        _write_file_presence(clean_id, effective, from_heartbeat)
         try:
             await set_cache(f"{_PRESENCE_CACHE_PREFIX}{clean_id}", effective, expire_seconds=86400)
         except Exception:
@@ -124,6 +158,7 @@ async def record_ws_disconnect(staff_id: str) -> None:
         _last_active_at[clean_id] = effective
 
     _last_cache_persist[clean_id] = now
+    _write_file_presence(clean_id, effective, clean_id in _heartbeat_capable)
     try:
         await set_cache(f"{_PRESENCE_CACHE_PREFIX}{clean_id}", effective, expire_seconds=86400)
     except Exception:
@@ -134,27 +169,31 @@ async def get_effective_last_active(staff_id: str) -> Optional[float]:
     clean_id = str(staff_id or "").strip()
     if not clean_id:
         return None
+    candidates: List[float] = []
     ram_ts = _last_active_at.get(clean_id)
-    cached_ts: Optional[float] = None
+    if ram_ts is not None:
+        candidates.append(ram_ts)
+    file_ts, file_hb = _read_file_presence(clean_id)
+    if file_hb:
+        _heartbeat_capable.add(clean_id)
+    if file_ts is not None:
+        candidates.append(file_ts)
     try:
         cached = await get_cache(f"{_PRESENCE_CACHE_PREFIX}{clean_id}")
         if cached is not None:
-            cached_ts = float(cached)
+            candidates.append(float(cached))
     except Exception:
         pass
-    # Prefer whichever timestamp is newer so multi-worker/reconnected heartbeats aren't shadowed by stale RAM
-    if ram_ts is not None and cached_ts is not None:
-        best = max(ram_ts, cached_ts)
-        _last_active_at[clean_id] = best
-        return best
-    if cached_ts is not None:
-        _last_active_at[clean_id] = cached_ts
-        return cached_ts
-    return ram_ts
+    if not candidates:
+        return None
+    # Prefer newest timestamp across RAM, local shared file, and Redis
+    best = max(candidates)
+    _last_active_at[clean_id] = best
+    return best
 
 
 async def sync_server_inactivity_punch_outs(
-    db: AsyncSession,
+    db: AsyncDatabase,
     *,
     now_ist: Optional[datetime] = None,
 ) -> int:
@@ -166,6 +205,7 @@ async def sync_server_inactivity_punch_outs(
     lock_key = "lock:inactivity_sweep"
     redis_client = None
     lock_acquired = False
+    flock_fd = None
     if now_ist is None:
         try:
             redis_client = await get_redis_client()
@@ -176,9 +216,29 @@ async def sync_server_inactivity_punch_outs(
         except Exception:
             redis_client = None
 
+        if redis_client is None:
+            try:
+                os.makedirs(_PRESENCE_FILE_DIR, exist_ok=True)
+                flock_fd = open(os.path.join(_PRESENCE_FILE_DIR, ".sweep.lock"), "w")
+                fcntl.flock(flock_fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                if flock_fd is not None:
+                    flock_fd.close()
+                return 0
+            except Exception:
+                if flock_fd is not None:
+                    flock_fd.close()
+                    flock_fd = None
+
     try:
         return await _run_sync_server_inactivity_punch_outs(db, now_ist=now_ist)
     finally:
+        if flock_fd is not None:
+            try:
+                fcntl.flock(flock_fd.fileno(), fcntl.LOCK_UN)
+                flock_fd.close()
+            except Exception:
+                pass
         if lock_acquired and redis_client is not None:
             try:
                 await redis_client.delete(lock_key)
@@ -187,19 +247,22 @@ async def sync_server_inactivity_punch_outs(
 
 
 async def _run_sync_server_inactivity_punch_outs(
-    db: AsyncSession,
+    db: AsyncDatabase,
     *,
     now_ist: Optional[datetime] = None,
 ) -> int:
     from app.api.chat import expand_identifiers, manager
 
-    setting_res = await db.execute(select(SystemSetting).where(SystemSetting.id == "default"))
-    setting = setting_res.scalar_one_or_none()
-    enabled = True if setting is None else bool(setting.inactivity_timeout_enabled)
+    setting = await find_one_doc(db, COLL_SETTINGS, {"id": "default"}, entity="system settings")
+    enabled = True if setting is None else bool(setting.get("inactivity_timeout_enabled", True))
     if not enabled:
         return 0
 
-    raw_timeout = setting.inactivity_timeout_minutes if setting and setting.inactivity_timeout_minutes else _DEFAULT_INACTIVITY_MINUTES
+    raw_timeout = (
+        setting.get("inactivity_timeout_minutes")
+        if setting and setting.get("inactivity_timeout_minutes")
+        else _DEFAULT_INACTIVITY_MINUTES
+    )
     timeout_minutes = max(1, min(180, int(raw_timeout)))
     threshold_sec = timeout_minutes * 60 + _DISCONNECT_GRACE_SECONDS
 
@@ -208,32 +271,35 @@ async def _run_sync_server_inactivity_punch_outs(
     today_str = current_ist.date().isoformat()
     yesterday_str = (current_ist.date() - timedelta(days=1)).isoformat()
 
-    staff_res = await db.execute(select(Staff))
-    staff_map: Dict[str, Staff] = {}
-    for emp in staff_res.scalars().all():
-        if (emp.status or "Active").strip().lower() == "inactive":
+    all_staff = await find_all_docs(db, COLL_STAFF, entity="staff")
+    staff_map: Dict[str, dict] = {}
+    for emp in all_staff:
+        if str(emp.get("status") or "Active").strip().lower() == "inactive":
             continue
-        if (emp.role or "Employee").strip().lower() == "admin":
+        if str(emp.get("role") or "Employee").strip().lower() == "admin":
             continue
-        staff_map[emp.id] = emp
+        if emp.get("id"):
+            staff_map[emp["id"]] = emp
 
     if not staff_map:
         return 0
 
-    att_res = await db.execute(
-        select(Attendance).where(
-            Attendance.date.in_([yesterday_str, today_str]),
-            Attendance.status.notin_(["Absent", "Leave", "Holiday"]),
-        )
+    records = await find_all_docs(
+        db,
+        COLL_ATTENDANCE,
+        {
+            "date": {"$in": [yesterday_str, today_str]},
+            "status": {"$nin": ["Absent", "Leave", "Holiday"]},
+        },
+        entity="attendance",
     )
-    records = att_res.scalars().all()
 
     punched_out_count = 0
     jobs_updated = False
     notified_users: List[Tuple[set[str], str]] = []
 
     for att in records:
-        punches = att.punches
+        punches = att.get("punches")
         if not isinstance(punches, list) or len(punches) == 0:
             continue
 
@@ -241,7 +307,7 @@ async def _run_sync_server_inactivity_punch_outs(
         if not open_indices:
             continue
 
-        emp = staff_map.get(att.staff_id or "")
+        emp = staff_map.get(att.get("staff_id") or "")
         if not emp:
             continue
 
@@ -249,14 +315,16 @@ async def _run_sync_server_inactivity_punch_outs(
         if any(_is_field_duty_job_id(punches[idx].get("jobId")) for idx in open_indices):
             continue
 
-        aliases = expand_identifiers(emp.id, emp.email, emp.role)
+        emp_id = emp["id"]
+        aliases = expand_identifiers(emp_id, emp.get("email"), emp.get("role"))
         is_ws_online = any(manager.active_connections.get(a) for a in aliases)
-        tracked_ts = await get_effective_last_active(emp.id)
+        tracked_ts = await get_effective_last_active(emp_id)
 
-        first_open_in = punches[open_indices[0]].get("in") or att.check_in
+        att_date = att.get("date") or today_str
+        first_open_in = punches[open_indices[0]].get("in") or att.get("check_in")
         latest_open_in = punches[open_indices[-1]].get("in") or first_open_in
-        punch_in_ts = _parse_ist_timestamp(att.date, first_open_in, now_ts)
-        latest_punch_in_ts = _parse_ist_timestamp(att.date, latest_open_in, punch_in_ts)
+        punch_in_ts = _parse_ist_timestamp(att_date, first_open_in, now_ts)
+        latest_punch_in_ts = _parse_ist_timestamp(att_date, latest_open_in, punch_in_ts)
 
         # Account for job start/switch on the open punch as user activity
         latest_punch_event_ts = latest_punch_in_ts
@@ -269,53 +337,48 @@ async def _run_sync_server_inactivity_punch_outs(
             except (TypeError, ValueError):
                 pass
 
-        is_stale_past_day = att.date < today_str
+        is_stale_past_day = att_date < today_str
 
         # Never carry over an older closed session's idle timestamp onto a newer punch-in
         if not is_stale_past_day and tracked_ts is not None and tracked_ts < latest_punch_event_ts:
             tracked_ts = latest_punch_event_ts
-            _last_active_at[emp.id] = tracked_ts
+            _last_active_at[emp_id] = tracked_ts
 
         # Same-day session younger than the timeout threshold cannot be timed out yet
         if not is_stale_past_day and (now_ts - latest_punch_event_ts) < threshold_sec:
             continue
 
         if is_ws_online:
-            # Connected client: only trigger server-side timeout if client reports idle or stopped sending heartbeats
-            if emp.id not in _heartbeat_capable or tracked_ts is None:
+            if emp_id not in _heartbeat_capable or tracked_ts is None:
                 continue
             if (now_ts - tracked_ts) < threshold_sec:
                 continue
         else:
-            # Offline / shutdown / app closed
             if is_stale_past_day:
-                # Open punch from yesterday while offline: close immediately
                 if tracked_ts is None:
-                    shift_end_mins = _parse_hhmm_minutes(emp.office_end_time)
+                    shift_end_mins = _parse_hhmm_minutes(emp.get("office_end_time"))
                     shift_end_hhmm = (
                         f"{shift_end_mins // 60:02d}:{shift_end_mins % 60:02d}"
                         if shift_end_mins is not None
                         else "18:00"
                     )
-                    shift_end_ts = _parse_ist_timestamp(att.date, shift_end_hhmm, punch_in_ts)
+                    shift_end_ts = _parse_ist_timestamp(att_date, shift_end_hhmm, punch_in_ts)
                     tracked_ts = max(punch_in_ts, shift_end_ts)
             else:
                 if tracked_ts is None:
-                    # Baseline from server boot (or punch-in if later) so active clients reconnecting on boot are spared
                     baseline = max(_server_boot_at, latest_punch_event_ts)
-                    _last_active_at[emp.id] = baseline
+                    _last_active_at[emp_id] = baseline
                     try:
-                        await set_cache(f"{_PRESENCE_CACHE_PREFIX}{emp.id}", baseline, expire_seconds=86400)
+                        await set_cache(f"{_PRESENCE_CACHE_PREFIX}{emp_id}", baseline, expire_seconds=86400)
                     except Exception:
                         pass
                     tracked_ts = baseline
                 if (now_ts - tracked_ts) < threshold_sec:
                     continue
 
-        # Compute clamped punch-out timestamp
         end_ts = max(latest_punch_in_ts, min(now_ts, tracked_ts if tracked_ts is not None else now_ts))
         if is_stale_past_day:
-            end_of_att_day = _parse_ist_timestamp(att.date, "23:59", end_ts)
+            end_of_att_day = _parse_ist_timestamp(att_date, "23:59", end_ts)
             end_ts = max(punch_in_ts, min(end_ts, end_of_att_day))
 
         end_dt_ist = datetime.fromtimestamp(end_ts, tz=_IST)
@@ -326,7 +389,7 @@ async def _run_sync_server_inactivity_punch_outs(
 
         for idx in open_indices:
             p_item = new_punches[idx]
-            p_in_ts = _parse_ist_timestamp(att.date, p_item.get("in") or first_open_in, punch_in_ts)
+            p_in_ts = _parse_ist_timestamp(att_date, p_item.get("in") or first_open_in, punch_in_ts)
             j_id = p_item.get("jobId")
             j_start_ms = p_item.get("jobStartedAt")
             if j_id:
@@ -335,12 +398,15 @@ async def _run_sync_server_inactivity_punch_outs(
             p_item["jobId"] = None
             p_item["jobStartedAt"] = None
 
-        att.punches = new_punches
-        flag_modified(att, "punches")
-        if not att.check_in and new_punches and isinstance(new_punches[0], dict):
-            att.check_in = new_punches[0].get("in") or ""
-        att.check_out = check_out_hhmm
-        att.work_hours = _compute_work_hours(new_punches)
+        att_updates: Dict[str, Any] = {
+            "punches": new_punches,
+            "check_out": check_out_hhmm,
+            "work_hours": _compute_work_hours(new_punches),
+        }
+        if not att.get("check_in") and new_punches and isinstance(new_punches[0], dict):
+            att_updates["check_in"] = new_punches[0].get("in") or ""
+
+        await update_doc(db, COLL_ATTENDANCE, {"id": att["id"]}, att_updates, entity="attendance")
 
         # Pause any running job & record WorkLog just like frontend performAutoPunchOut
         for job_id, job_start_ms, p_in_ts in active_job_entries:
@@ -356,38 +422,45 @@ async def _run_sync_server_inactivity_punch_outs(
             if job_id == "manager-shift":
                 job_title = "Management & Supervision"
             else:
-                job_res = await db.execute(select(Job).where(Job.id == job_id))
-                job_obj = job_res.scalar_one_or_none()
+                job_obj = await find_one_doc(db, COLL_JOBS, {"id": job_id}, entity="job")
                 if job_obj:
-                    job_title = job_obj.title or "Job Work"
-                    if (job_obj.status or "") in ("Progress", "In Progress"):
-                        job_obj.trackedTime = float(job_obj.trackedTime or 0.0) + float(elapsed_sec)
-                        job_obj.status = "Pending"
-                        job_obj.startedAt = None
+                    job_title = job_obj.get("title") or "Job Work"
+                    if (job_obj.get("status") or "") in ("Progress", "In Progress"):
+                        await update_doc(
+                            db,
+                            COLL_JOBS,
+                            {"id": job_id},
+                            {
+                                "trackedTime": float(job_obj.get("trackedTime") or 0.0) + float(elapsed_sec),
+                                "status": "Pending",
+                                "startedAt": None,
+                            },
+                            entity="job",
+                        )
                         jobs_updated = True
 
             if elapsed_sec > 0 or job_id != "manager-shift":
-                work_log = WorkLog(
-                    id=f"wl-{uuid.uuid4().hex[:10]}",
-                    staff_id=emp.id,
-                    staff_name=emp.name,
-                    job_id=job_id,
-                    job_title=job_title,
-                    date=att.date,
-                    start_time=start_ts * 1000.0,
-                    end_time=end_ts * 1000.0,
-                    duration=float(elapsed_sec),
-                    hours=round(elapsed_sec / 3600.0, 4),
-                    description="Auto punch-out by server (inactivity/offline)",
-                )
-                db.add(work_log)
+                work_log_doc = {
+                    "id": f"wl-{uuid.uuid4().hex[:10]}",
+                    "staff_id": emp_id,
+                    "staff_name": emp.get("name") or "",
+                    "job_id": job_id,
+                    "job_title": job_title,
+                    "date": att_date,
+                    "start_time": start_ts * 1000.0,
+                    "end_time": end_ts * 1000.0,
+                    "duration": float(elapsed_sec),
+                    "hours": round(elapsed_sec / 3600.0, 4),
+                    "description": "Auto punch-out by server (inactivity/offline)",
+                    "created_at": utc_now(),
+                }
+                await insert_doc(db, COLL_WORKLOGS, work_log_doc, entity="work log")
                 jobs_updated = True
 
         punched_out_count += 1
         notified_users.append((aliases, check_out_hhmm))
 
     if punched_out_count > 0:
-        await db.commit()
         await invalidate_cache("cache:attendance")
         new_ver = bump_sync_version("attendance")
         if jobs_updated:

@@ -2,23 +2,36 @@ import asyncio
 import time
 import uuid
 from datetime import date as dt_date, datetime, time as dt_time, timedelta, timezone
-from typing import List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
-from app.database import get_db
-from app.db_utils import commit_with_handling, run_with_db_retry
-from app.inactivity import mark_staff_active
-from app.models.attendance import Attendance
-from app.models.holiday import Holiday, WorkingSunday
-from app.models.leave import LeaveRequest
-from app.models.payroll import PayrollRecord
-from app.schemas.attendance import AttendanceCreate, AttendanceUpdate, AttendanceOut
+from pymongo.asynchronous.database import AsyncDatabase
 
+from app.database import (
+    COLL_ATTENDANCE,
+    COLL_HOLIDAYS,
+    COLL_LEAVE_REQUESTS,
+    COLL_PAYROLL,
+    COLL_STAFF,
+    COLL_WORKING_SUNDAYS,
+    get_db,
+)
+from app.db_utils import (
+    ci_exact_regex,
+    delete_doc,
+    find_all_docs,
+    find_one_doc,
+    insert_doc,
+    run_mongo_op,
+    update_doc,
+    utc_now,
+)
+from app.inactivity import mark_staff_active
+from app.schemas.attendance import AttendanceCreate, AttendanceUpdate, AttendanceOut
 from app.cache import get_cache, set_cache, invalidate_cache
 from app.api.deps import (
     get_current_user,
+    get_current_user_id_from_jwt,
     check_any_permission,
     is_admin_or_manager,
     is_admin_user,
@@ -75,7 +88,7 @@ def _expand_date_range(from_str: Optional[str], to_str: Optional[str]) -> List[s
 
 
 async def sync_auto_absent_records(
-    db: AsyncSession,
+    db: AsyncDatabase,
     *,
     force: bool = False,
     now_ist: Optional[datetime] = None,
@@ -102,73 +115,84 @@ async def sync_auto_absent_records(
         end_str = today_ist.isoformat()
         touched_months = {lookback_start.strftime("%Y-%m"), today_ist.strftime("%Y-%m")}
 
-        staff_res = await db.execute(select(Staff))
-        all_staff = staff_res.scalars().all()
+        all_staff = await find_all_docs(db, COLL_STAFF, entity="staff")
         eligible_staff = [
             s
             for s in all_staff
-            if (s.status or "Active").strip().lower() != "inactive"
-            and (s.role or "Employee").strip().lower() != "admin"
+            if str(s.get("status") or "Active").strip().lower() != "inactive"
+            and str(s.get("role") or "Employee").strip().lower() != "admin"
         ]
         if not eligible_staff:
             _last_auto_absent_sync_at = time.monotonic()
             return 0
 
-        hol_res = await db.execute(
-            select(Holiday.date).where(Holiday.date >= start_str, Holiday.date <= end_str)
+        holidays = await find_all_docs(
+            db,
+            COLL_HOLIDAYS,
+            {"date": {"$gte": start_str, "$lte": end_str}},
+            entity="holidays",
         )
-        holiday_dates: Set[str] = {row[0][:10] for row in hol_res.all() if row[0]}
+        holiday_dates: Set[str] = {h["date"][:10] for h in holidays if h.get("date")}
 
-        ws_res = await db.execute(
-            select(WorkingSunday.date).where(
-                WorkingSunday.date >= start_str, WorkingSunday.date <= end_str
-            )
+        working_sundays = await find_all_docs(
+            db,
+            COLL_WORKING_SUNDAYS,
+            {"date": {"$gte": start_str, "$lte": end_str}},
+            entity="working sundays",
         )
-        working_sunday_dates: Set[str] = {row[0][:10] for row in ws_res.all() if row[0]}
+        working_sunday_dates: Set[str] = {ws["date"][:10] for ws in working_sundays if ws.get("date")}
 
-        leave_res = await db.execute(
-            select(LeaveRequest).where(LeaveRequest.status.in_(["Pending", "Approved"]))
+        leave_reqs = await find_all_docs(
+            db,
+            COLL_LEAVE_REQUESTS,
+            {"status": {"$in": ["Pending", "Approved"]}},
+            entity="leave requests",
         )
         applied_leave_keys: Set[Tuple[str, str]] = set()
-        for req in leave_res.scalars().all():
-            if not req.staff_id:
+        for req in leave_reqs:
+            sid = req.get("staff_id")
+            if not sid:
                 continue
-            for d_str in _expand_date_range(req.from_date, req.to_date):
+            for d_str in _expand_date_range(req.get("from_date"), req.get("to_date")):
                 if start_str <= d_str <= end_str:
-                    applied_leave_keys.add((req.staff_id, d_str))
+                    applied_leave_keys.add((sid, d_str))
 
-        att_res = await db.execute(
-            select(Attendance).where(Attendance.date >= start_str, Attendance.date <= end_str)
+        att_records = await find_all_docs(
+            db,
+            COLL_ATTENDANCE,
+            {"date": {"$gte": start_str, "$lte": end_str}},
+            entity="attendance",
         )
         existing_by_id: Set[Tuple[str, str]] = set()
         existing_by_name: Set[Tuple[str, str]] = set()
-        for rec in att_res.scalars().all():
-            rec_date = (rec.date or "")[:10]
+        for rec in att_records:
+            rec_date = str(rec.get("date") or "")[:10]
             if not rec_date:
                 continue
-            if rec.staff_id:
-                existing_by_id.add((rec.staff_id, rec_date))
-            if rec.staff_name:
-                existing_by_name.add((rec.staff_name.strip().lower(), rec_date))
+            if rec.get("staff_id"):
+                existing_by_id.add((rec["staff_id"], rec_date))
+            if rec.get("staff_name"):
+                existing_by_name.add((str(rec["staff_name"]).strip().lower(), rec_date))
 
-        pay_res = await db.execute(
-            select(PayrollRecord.staff_id, PayrollRecord.month).where(
-                PayrollRecord.status == "Paid",
-                PayrollRecord.month.in_(list(touched_months)),
-            )
+        pay_records = await find_all_docs(
+            db,
+            COLL_PAYROLL,
+            {"status": "Paid", "month": {"$in": list(touched_months)}},
+            entity="payroll",
         )
         paid_payroll_keys: Set[Tuple[str, str]] = {
-            (row[0], row[1]) for row in pay_res.all() if row[0] and row[1]
+            (p["staff_id"], p["month"]) for p in pay_records if p.get("staff_id") and p.get("month")
         }
 
-        to_insert: List[Attendance] = []
+        to_insert: List[Dict[str, Any]] = []
         current_time = current_ist.time()
+        now_utc = utc_now()
 
         for emp in eligible_staff:
-            emp_join = _parse_iso_date(emp.join_date)
+            emp_join = _parse_iso_date(emp.get("join_date"))
             emp_created = None
-            if getattr(emp, "created_at", None) is not None:
-                created_dt = emp.created_at
+            created_dt = emp.get("created_at")
+            if isinstance(created_dt, datetime):
                 if created_dt.tzinfo is None:
                     created_dt = created_dt.replace(tzinfo=timezone.utc)
                 emp_created = created_dt.astimezone(_IST).date()
@@ -179,8 +203,10 @@ async def sync_auto_absent_records(
             if emp_created and emp_created > emp_start:
                 emp_start = emp_created
 
-            shift_end = _parse_hhmm_time(emp.office_end_time, dt_time(18, 0))
-            emp_name_key = (emp.name or "").strip().lower()
+            shift_end = _parse_hhmm_time(emp.get("office_end_time"), dt_time(18, 0))
+            emp_id = emp["id"]
+            emp_name = emp.get("name") or ""
+            emp_name_key = emp_name.strip().lower()
 
             cur_date = emp_start
             while cur_date <= today_ist:
@@ -194,41 +220,46 @@ async def sync_auto_absent_records(
                 if cur_date == today_ist and current_time < shift_end:
                     cur_date += timedelta(days=1)
                     continue
-                if (emp.id, d_str[:7]) in paid_payroll_keys:
+                if (emp_id, d_str[:7]) in paid_payroll_keys:
                     cur_date += timedelta(days=1)
                     continue
-                if (emp.id, d_str) in applied_leave_keys:
+                if (emp_id, d_str) in applied_leave_keys:
                     cur_date += timedelta(days=1)
                     continue
-                if (emp.id, d_str) in existing_by_id or (emp_name_key and (emp_name_key, d_str) in existing_by_name):
+                if (emp_id, d_str) in existing_by_id or (emp_name_key and (emp_name_key, d_str) in existing_by_name):
                     cur_date += timedelta(days=1)
                     continue
 
+                att_id = f"att-abs-{uuid.uuid4().hex[:8]}"
                 to_insert.append(
-                    Attendance(
-                        id=f"att-abs-{uuid.uuid4().hex[:8]}",
-                        staff_id=emp.id,
-                        staff_name=emp.name,
-                        date=d_str,
-                        check_in="",
-                        check_out="",
-                        work_hours=0.0,
-                        overtime_hours=0.0,
-                        status="Absent",
-                        location=None,
-                        punches=[],
-                        is_late=False,
-                        late_minutes=0,
-                        penalty_amount=0.0,
-                        warning_note="Auto-marked absent (no punch or leave)",
-                    )
+                    {
+                        "_id": att_id,
+                        "id": att_id,
+                        "staff_id": emp_id,
+                        "staff_name": emp_name,
+                        "date": d_str,
+                        "check_in": "",
+                        "check_out": "",
+                        "work_hours": 0.0,
+                        "overtime_hours": 0.0,
+                        "status": "Absent",
+                        "location": None,
+                        "punches": [],
+                        "is_late": False,
+                        "late_minutes": 0,
+                        "penalty_amount": 0.0,
+                        "warning_note": "Auto-marked absent (no punch or leave)",
+                        "created_at": now_utc,
+                    }
                 )
-                existing_by_id.add((emp.id, d_str))
+                existing_by_id.add((emp_id, d_str))
                 cur_date += timedelta(days=1)
 
         if to_insert:
-            db.add_all(to_insert)
-            await db.commit()
+            await run_mongo_op(
+                lambda: db[COLL_ATTENDANCE].insert_many(to_insert),
+                entity="attendance auto-absent",
+            )
             await invalidate_cache(CACHE_KEY_ATT)
 
         _last_auto_absent_sync_at = time.monotonic()
@@ -237,13 +268,13 @@ async def sync_auto_absent_records(
 
 @router.get("", response_model=List[AttendanceOut])
 async def get_attendance_records(
-    db: AsyncSession = Depends(get_db),
-    current_user: Staff = Depends(get_current_user)
+    db: AsyncDatabase = Depends(get_db),
+    current_user: Staff = Depends(get_current_user),
 ):
     try:
         await sync_auto_absent_records(db)
     except Exception:
-        await db.rollback()
+        pass
 
     user_role = (current_user.role or "Employee").lower()
     cache_id = f"{CACHE_KEY_ATT}:{user_role}:{current_user.id}"
@@ -252,24 +283,25 @@ async def get_attendance_records(
         return cached
 
     if user_role in ["admin", "manager"]:
-        result = await db.execute(select(Attendance))
+        records = await find_all_docs(db, COLL_ATTENDANCE, entity="attendance")
     else:
-        result = await db.execute(
-            select(Attendance).where(
-                (Attendance.staff_id == current_user.id) | (Attendance.staff_name == current_user.name)
-            )
+        records = await find_all_docs(
+            db,
+            COLL_ATTENDANCE,
+            {"$or": [{"staff_id": current_user.id}, {"staff_name": current_user.name}]},
+            entity="attendance",
         )
-    records = result.scalars().all()
     records_dict = [AttendanceOut.model_validate(r).model_dump() for r in records]
     await set_cache(cache_id, records_dict, expire_seconds=60)
-    return records
+    return records_dict
+
 
 @router.post("", response_model=AttendanceOut, status_code=status.HTTP_201_CREATED)
 async def create_attendance(
     att_in: AttendanceCreate,
     request: Request,
-    db: AsyncSession = Depends(get_db),
-    current_user: Staff = Depends(get_current_user)
+    db: AsyncDatabase = Depends(get_db),
+    current_user: Staff = Depends(get_current_user),
 ):
     can_manage_all = is_admin_or_manager(current_user) or await check_any_permission(
         current_user, ("Manage Payroll", "Approve/Reject Leaves"), db
@@ -280,7 +312,6 @@ async def create_attendance(
         if att_in.staff_id and att_in.staff_id != current_user.id:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot record attendance for another user")
 
-    # Enforce IP/Time/Geo PIN restrictions on employee punch-ins (and manager self punch-ins via Header/Jobs)
     if not can_manage_all or (att_in.is_punch and not is_admin_user(current_user)):
         await enforce_access_restrictions(
             request,
@@ -293,48 +324,42 @@ async def create_attendance(
         )
 
     att_id = att_in.id or f"att-{uuid.uuid4().hex[:8]}"
-
-    async def _insert(session: AsyncSession) -> dict:
-        att = Attendance(
-            id=att_id,
-            staff_id=att_in.staff_id if can_manage_all else current_user.id,
-            staff_name=att_in.staff_name if can_manage_all else current_user.name,
-            date=att_in.date,
-            check_in=att_in.check_in,
-            check_out=att_in.check_out,
-            work_hours=att_in.work_hours or 0.0,
-            overtime_hours=att_in.overtime_hours or 0.0,
-            status=att_in.status or "Present",
-            location=att_in.location,
-            punches=att_in.punches,
-            is_late=att_in.is_late or False,
-            late_minutes=att_in.late_minutes or 0,
-            penalty_amount=att_in.penalty_amount or 0.0,
-            warning_note=att_in.warning_note,
-        )
-        session.add(att)
-        await session.commit()
-        await session.refresh(att)
-        return AttendanceOut.model_validate(att).model_dump()
-
-    created = await run_with_db_retry(db, _insert, entity="attendance record")
+    doc = {
+        "id": att_id,
+        "staff_id": att_in.staff_id if can_manage_all else current_user.id,
+        "staff_name": att_in.staff_name if can_manage_all else current_user.name,
+        "date": att_in.date,
+        "check_in": att_in.check_in,
+        "check_out": att_in.check_out,
+        "work_hours": att_in.work_hours or 0.0,
+        "overtime_hours": att_in.overtime_hours or 0.0,
+        "status": att_in.status or "Present",
+        "location": att_in.location,
+        "punches": att_in.punches,
+        "is_late": att_in.is_late or False,
+        "late_minutes": att_in.late_minutes or 0,
+        "penalty_amount": att_in.penalty_amount or 0.0,
+        "warning_note": att_in.warning_note,
+        "created_at": utc_now(),
+    }
+    created = await insert_doc(db, COLL_ATTENDANCE, doc, entity="attendance record")
     await invalidate_cache(CACHE_KEY_ATT)
-    if created and created.get("staff_id") and isinstance(created.get("punches"), list) and any(
+    if created.get("staff_id") and isinstance(created.get("punches"), list) and any(
         isinstance(p, dict) and not p.get("out") for p in created["punches"]
     ):
         await mark_staff_active(str(created["staff_id"]), force_persist=True)
-    return created
+    return AttendanceOut.model_validate(created).model_dump()
+
 
 @router.put("/{att_id}", response_model=AttendanceOut)
 async def update_attendance(
     att_id: str,
     att_in: AttendanceUpdate,
     request: Request,
-    db: AsyncSession = Depends(get_db),
-    current_user: Staff = Depends(get_current_user)
+    db: AsyncDatabase = Depends(get_db),
+    current_user: Staff = Depends(get_current_user),
 ):
-    result = await db.execute(select(Attendance).where(Attendance.id == att_id))
-    att = result.scalar_one_or_none()
+    att = await find_one_doc(db, COLL_ATTENDANCE, {"id": att_id}, entity="attendance record")
     if not att:
         raise HTTPException(status_code=404, detail="Attendance record not found")
 
@@ -342,17 +367,16 @@ async def update_attendance(
         current_user, ("Manage Payroll", "Approve/Reject Leaves"), db
     )
     if not can_manage_all:
-        if att.staff_id != current_user.id:
+        if att.get("staff_id") != current_user.id:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot modify another user's attendance")
         if not await check_any_permission(current_user, ("Punch In/Out",), db):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permission denied")
 
     if not can_manage_all or (att_in.is_punch and not is_admin_user(current_user)):
-        existing_punches = getattr(att, "punches", None) or []
+        existing_punches = att.get("punches") or []
         new_punches = att_in.punches if att_in.punches is not None else []
         prev_open = sum(1 for p in existing_punches if isinstance(p, dict) and not p.get("out"))
         next_open = sum(1 for p in new_punches if isinstance(p, dict) and not p.get("out"))
-        # New shift/punch-in opened if open punch count increased or total punches grew with an open entry
         is_new_punch_in = (next_open > prev_open) or (len(new_punches) > len(existing_punches) and next_open > 0)
         await enforce_access_restrictions(
             request,
@@ -364,27 +388,26 @@ async def update_attendance(
             action_label="punch in" if is_new_punch_in else "update attendance",
         )
 
-    updates = att_in.model_dump(exclude_unset=True, exclude={"pincode", "is_punch"})
+    raw_updates = att_in.model_dump(exclude_unset=True, exclude={"pincode", "is_punch"})
+    updates: Dict[str, Any] = {}
     if not can_manage_all:
-        # Employees cannot waive their own late flag/penalty or overwrite status to Holiday/Leave
         allowed_emp_fields = {"check_in", "check_out", "work_hours", "overtime_hours", "punches", "status"}
-        for field, val in updates.items():
+        for field, val in raw_updates.items():
             if field not in allowed_emp_fields:
                 continue
             if field == "status" and val in ("Holiday", "Leave"):
                 continue
-            setattr(att, field, val)
+            updates[field] = val
     else:
-        for field, val in updates.items():
-            setattr(att, field, val)
-        
-    await commit_with_handling(db, entity="attendance record", refresh_obj=att)
+        updates = raw_updates
+
+    updated = await update_doc(db, COLL_ATTENDANCE, {"id": att_id}, updates, entity="attendance record")
     await invalidate_cache(CACHE_KEY_ATT)
-    if att.staff_id and isinstance(att.punches, list) and any(
-        isinstance(p, dict) and not p.get("out") for p in att.punches
+    if updated and updated.get("staff_id") and isinstance(updated.get("punches"), list) and any(
+        isinstance(p, dict) and not p.get("out") for p in updated["punches"]
     ):
-        await mark_staff_active(str(att.staff_id), force_persist=True)
-    return att
+        await mark_staff_active(str(updated["staff_id"]), force_persist=True)
+    return AttendanceOut.model_validate(updated).model_dump()
 
 
 class HeartbeatPayload(BaseModel):
@@ -394,24 +417,25 @@ class HeartbeatPayload(BaseModel):
 @router.post("/heartbeat")
 async def record_activity_heartbeat(
     payload: Optional[HeartbeatPayload] = None,
-    current_user: Staff = Depends(get_current_user),
+    current_user_id: str = Depends(get_current_user_id_from_jwt),
 ):
     idle_val = payload.idle_sec if payload else None
-    await mark_staff_active(str(current_user.id), idle_sec=idle_val, from_heartbeat=True)
+    await mark_staff_active(str(current_user_id), idle_sec=idle_val, from_heartbeat=True)
     return {"status": "ok"}
+
 
 @router.delete("/{att_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_attendance(
     att_id: str,
-    db: AsyncSession = Depends(get_db),
-    current_user: Staff = Depends(get_current_user)
+    db: AsyncDatabase = Depends(get_db),
+    current_user: Staff = Depends(get_current_user),
 ):
     if not is_admin_or_manager(current_user) and not await check_any_permission(current_user, ("Manage Payroll",), db):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only Admins or Managers can delete attendance records")
-    result = await db.execute(select(Attendance).where(Attendance.id == att_id))
-    att = result.scalar_one_or_none()
-    if not att:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only Admins or Managers can delete attendance records",
+        )
+    deleted = await delete_doc(db, COLL_ATTENDANCE, {"id": att_id}, entity="attendance record")
+    if not deleted:
         raise HTTPException(status_code=404, detail="Attendance record not found")
-    await db.delete(att)
-    await commit_with_handling(db, entity="attendance record", conflict_status=409)
     await invalidate_cache(CACHE_KEY_ATT)

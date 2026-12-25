@@ -1,11 +1,10 @@
 import uuid
-from typing import List
+from typing import Any, Dict, List
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
-from app.database import get_db
-from app.db_utils import commit_with_handling, run_with_db_retry
-from app.models.payroll import PayrollRecord
+from pymongo.asynchronous.database import AsyncDatabase
+
+from app.database import COLL_PAYROLL, get_db
+from app.db_utils import delete_doc, find_all_docs, find_one_doc, insert_doc, update_doc, utc_now
 from app.models.staff import Staff
 from app.schemas.payroll import PayrollCreate, PayrollUpdate, PayrollOut
 from app.api.deps import get_current_user, require_permission, check_any_permission
@@ -14,128 +13,106 @@ from app.api.attendance import sync_auto_absent_records
 router = APIRouter(prefix="/payroll", tags=["Payroll"])
 
 
-async def _upsert_payroll_record(payroll_in: PayrollCreate, db: AsyncSession) -> PayrollRecord:
+async def _upsert_payroll_record(payroll_in: PayrollCreate, db: AsyncDatabase) -> Dict[str, Any]:
     """Create or update a payroll record keyed by (staff_id, month) to prevent duplicates."""
-    existing_res = await db.execute(
-        select(PayrollRecord).where(
-            PayrollRecord.staff_id == payroll_in.staff_id,
-            PayrollRecord.month == payroll_in.month,
-        )
+    existing = await find_one_doc(
+        db,
+        COLL_PAYROLL,
+        {"staff_id": payroll_in.staff_id, "month": payroll_in.month},
+        entity="payroll record",
     )
-    existing = existing_res.scalar_one_or_none()
     if existing:
-        existing.employee_name = payroll_in.employee_name or existing.employee_name
-        existing.salary = payroll_in.salary if payroll_in.salary is not None else existing.salary
-        existing.bonus = payroll_in.bonus if payroll_in.bonus is not None else existing.bonus
-        existing.deductions = payroll_in.deductions if payroll_in.deductions is not None else existing.deductions
-        existing.net_salary = payroll_in.net_salary if payroll_in.net_salary is not None else existing.net_salary
-        existing.status = payroll_in.status or existing.status
-        existing.account_type = payroll_in.account_type or existing.account_type
+        updates: Dict[str, Any] = {
+            "employee_name": payroll_in.employee_name or existing.get("employee_name"),
+            "salary": payroll_in.salary if payroll_in.salary is not None else existing.get("salary"),
+            "bonus": payroll_in.bonus if payroll_in.bonus is not None else existing.get("bonus"),
+            "deductions": payroll_in.deductions if payroll_in.deductions is not None else existing.get("deductions"),
+            "net_salary": payroll_in.net_salary if payroll_in.net_salary is not None else existing.get("net_salary"),
+            "status": payroll_in.status or existing.get("status"),
+            "account_type": payroll_in.account_type or existing.get("account_type"),
+        }
         if payroll_in.deduction_reason is not None:
-            existing.deduction_reason = payroll_in.deduction_reason
+            updates["deduction_reason"] = payroll_in.deduction_reason
         if payroll_in.is_manual_deduction is not None:
-            existing.is_manual_deduction = payroll_in.is_manual_deduction
-        return existing
+            updates["is_manual_deduction"] = payroll_in.is_manual_deduction
+        saved = await update_doc(db, COLL_PAYROLL, {"id": existing["id"]}, updates, entity="payroll record")
+        return PayrollOut.model_validate(saved).model_dump()
 
     payroll_id = payroll_in.id or f"pay-{uuid.uuid4().hex[:8]}"
-    payroll = PayrollRecord(
-        id=payroll_id,
-        staff_id=payroll_in.staff_id,
-        employee_name=payroll_in.employee_name,
-        month=payroll_in.month,
-        salary=payroll_in.salary if payroll_in.salary is not None else 0.0,
-        bonus=payroll_in.bonus if payroll_in.bonus is not None else 0.0,
-        deductions=payroll_in.deductions if payroll_in.deductions is not None else 0.0,
-        net_salary=payroll_in.net_salary if payroll_in.net_salary is not None else 0.0,
-        status=payroll_in.status or "Pending",
-        account_type=payroll_in.account_type or "Current A/c",
-        deduction_reason=payroll_in.deduction_reason,
-        is_manual_deduction=bool(payroll_in.is_manual_deduction),
-    )
-    db.add(payroll)
-    return payroll
+    doc = {
+        "id": payroll_id,
+        "staff_id": payroll_in.staff_id,
+        "employee_name": payroll_in.employee_name,
+        "month": payroll_in.month,
+        "salary": payroll_in.salary if payroll_in.salary is not None else 0.0,
+        "bonus": payroll_in.bonus if payroll_in.bonus is not None else 0.0,
+        "deductions": payroll_in.deductions if payroll_in.deductions is not None else 0.0,
+        "net_salary": payroll_in.net_salary if payroll_in.net_salary is not None else 0.0,
+        "status": payroll_in.status or "Pending",
+        "account_type": payroll_in.account_type or "Current A/c",
+        "deduction_reason": payroll_in.deduction_reason,
+        "is_manual_deduction": bool(payroll_in.is_manual_deduction),
+        "created_at": utc_now(),
+    }
+    saved = await insert_doc(db, COLL_PAYROLL, doc, entity="payroll record")
+    return PayrollOut.model_validate(saved).model_dump()
 
 
 @router.get("", response_model=List[PayrollOut])
 async def get_payroll_records(
-    db: AsyncSession = Depends(get_db),
-    current_user: Staff = Depends(get_current_user)
+    db: AsyncDatabase = Depends(get_db),
+    current_user: Staff = Depends(get_current_user),
 ):
     try:
         await sync_auto_absent_records(db)
     except Exception:
-        await db.rollback()
+        pass
     if await check_any_permission(current_user, ("View Payroll", "Manage Payroll"), db):
-        result = await db.execute(select(PayrollRecord))
-    else:
-        result = await db.execute(select(PayrollRecord).where(PayrollRecord.staff_id == current_user.id))
-    return result.scalars().all()
+        return await find_all_docs(db, COLL_PAYROLL, entity="payroll records")
+    return await find_all_docs(db, COLL_PAYROLL, {"staff_id": current_user.id}, entity="payroll records")
 
 
 @router.post("", response_model=PayrollOut, status_code=status.HTTP_201_CREATED)
 async def create_payroll(
     payroll_in: PayrollCreate,
-    db: AsyncSession = Depends(get_db),
-    _current_user: Staff = Depends(require_permission("Manage Payroll"))
+    db: AsyncDatabase = Depends(get_db),
+    _current_user: Staff = Depends(require_permission("Manage Payroll")),
 ):
-    async def _save(session: AsyncSession) -> dict:
-        payroll = await _upsert_payroll_record(payroll_in, session)
-        await session.commit()
-        await session.refresh(payroll)
-        return PayrollOut.model_validate(payroll).model_dump()
-
-    return await run_with_db_retry(db, _save, entity="payroll record")
+    return await _upsert_payroll_record(payroll_in, db)
 
 
 @router.post("/bulk", response_model=List[PayrollOut])
 async def bulk_upsert_payroll(
     items: List[PayrollCreate],
-    db: AsyncSession = Depends(get_db),
-    _current_user: Staff = Depends(require_permission("Manage Payroll"))
+    db: AsyncDatabase = Depends(get_db),
+    _current_user: Staff = Depends(require_permission("Manage Payroll")),
 ):
-    async def _save_bulk(session: AsyncSession) -> list:
-        records: List[PayrollRecord] = []
-        for item in items:
-            rec = await _upsert_payroll_record(item, session)
-            records.append(rec)
-        await session.commit()
-        out = []
-        for rec in records:
-            await session.refresh(rec)
-            out.append(PayrollOut.model_validate(rec).model_dump())
-        return out
-
-    return await run_with_db_retry(db, _save_bulk, entity="payroll records")
+    out = []
+    for item in items:
+        out.append(await _upsert_payroll_record(item, db))
+    return out
 
 
 @router.put("/{payroll_id}", response_model=PayrollOut)
 async def update_payroll(
     payroll_id: str,
     payroll_in: PayrollUpdate,
-    db: AsyncSession = Depends(get_db),
-    _current_user: Staff = Depends(require_permission("Manage Payroll"))
+    db: AsyncDatabase = Depends(get_db),
+    _current_user: Staff = Depends(require_permission("Manage Payroll")),
 ):
-    result = await db.execute(select(PayrollRecord).where(PayrollRecord.id == payroll_id))
-    payroll = result.scalar_one_or_none()
-    if not payroll:
+    updates = payroll_in.model_dump(exclude_unset=True)
+    updated = await update_doc(db, COLL_PAYROLL, {"id": payroll_id}, updates, entity="payroll record")
+    if not updated:
         raise HTTPException(status_code=404, detail="Payroll record not found")
-
-    for field, val in payroll_in.model_dump(exclude_unset=True).items():
-        setattr(payroll, field, val)
-
-    await commit_with_handling(db, entity="payroll record", refresh_obj=payroll)
-    return payroll
+    return PayrollOut.model_validate(updated).model_dump()
 
 
 @router.delete("/{payroll_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_payroll(
     payroll_id: str,
-    db: AsyncSession = Depends(get_db),
-    _current_user: Staff = Depends(require_permission("Manage Payroll"))
+    db: AsyncDatabase = Depends(get_db),
+    _current_user: Staff = Depends(require_permission("Manage Payroll")),
 ):
-    result = await db.execute(select(PayrollRecord).where(PayrollRecord.id == payroll_id))
-    payroll = result.scalar_one_or_none()
-    if not payroll:
+    deleted = await delete_doc(db, COLL_PAYROLL, {"id": payroll_id}, entity="payroll record")
+    if not deleted:
         raise HTTPException(status_code=404, detail="Payroll record not found")
-    await db.delete(payroll)
-    await commit_with_handling(db, entity="payroll record", conflict_status=409)

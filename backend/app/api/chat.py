@@ -1,20 +1,22 @@
 import json
+from datetime import datetime
+from types import SimpleNamespace
 import uuid
-from typing import List, Optional, Any
+from typing import List, Optional, Any, Dict
 from fastapi import APIRouter, Depends, HTTPException, Query, status, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, delete, and_, or_, update, func
+from pymongo import ASCENDING, DESCENDING
+from pymongo.asynchronous.database import AsyncDatabase
 
-from app.database import AsyncSessionLocal, get_db
-from app.db_utils import commit_with_handling, run_with_db_retry
+from app.database import COLL_CHAT, get_db, get_mongo_db
+from app.db_utils import delete_doc, find_all_docs, find_one_doc, insert_doc, run_mongo_op, update_doc, utc_now
 from app.inactivity import mark_staff_active, record_ws_disconnect
-from app.models.chat import ChatMessage
-from app.api.deps import get_current_user, resolve_user_from_token
+from app.api.deps import get_current_user, resolve_user_from_token, decode_jwt_claims_without_db
 
 router = APIRouter(prefix="/chat", tags=["Chat"])
 
 ADMIN_IDENTIFIERS = {"super-admin", "emp-admin", "admin@alphacreative.com", "admin@alpha.com"}
+
 
 def expand_identifiers(user_or_contact_id: str, email: Optional[str] = None, role: Optional[str] = None) -> set[str]:
     ids = set()
@@ -24,11 +26,10 @@ def expand_identifiers(user_or_contact_id: str, email: Optional[str] = None, rol
     clean_email = str(email).strip().lower() if email else ""
     if clean_email:
         ids.add(clean_email)
-    # Only bridge the root legacy admin IDs (super-admin, emp-admin, admin@alphacreative.com)
-    # Distinct admin staff members (like Parth, Pradip, etc.) remain their own independent accounts
     if s_id in ADMIN_IDENTIFIERS or (clean_email and clean_email in ADMIN_IDENTIFIERS):
         ids.update(ADMIN_IDENTIFIERS)
     return ids
+
 
 class ConnectionManager:
     def __init__(self):
@@ -87,9 +88,11 @@ class ConnectionManager:
                     except Exception:
                         pass
 
+
 manager = ConnectionManager()
 
 ws_router = APIRouter(prefix="/chat/ws", tags=["Chat WebSockets"])
+
 
 @ws_router.websocket("/{user_id}")
 async def websocket_endpoint(
@@ -104,11 +107,22 @@ async def websocket_endpoint(
             raw_token = auth_header[7:].strip()
 
     try:
-        async with AsyncSessionLocal() as db:
-            current_user = await resolve_user_from_token(raw_token, db)
+        db = get_mongo_db()
+        current_user = await resolve_user_from_token(raw_token, db)
     except HTTPException:
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Unauthorized")
         return
+    except Exception:
+        try:
+            claims = decode_jwt_claims_without_db(raw_token)
+            current_user = SimpleNamespace(
+                id=str(claims.get("sub") or ""),
+                email=claims.get("email"),
+                role=claims.get("role") or "Employee",
+            )
+        except HTTPException:
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Unauthorized")
+            return
 
     user_aliases = expand_identifiers(
         str(getattr(current_user, "id", "")),
@@ -158,16 +172,19 @@ async def websocket_endpoint(
 async def get_online_users(_: Any = Depends(get_current_user)):
     return {"onlineUsers": manager.get_online_identifiers()}
 
+
 class AttachmentSchema(BaseModel):
     name: str
     url: str
     type: str
     size: Optional[str] = None
 
+
 class ReplyInfoSchema(BaseModel):
     id: Any
     text: str
     senderName: str
+
 
 class SendMessageSchema(BaseModel):
     text: Optional[str] = ""
@@ -177,56 +194,58 @@ class SendMessageSchema(BaseModel):
     attachment: Optional[AttachmentSchema] = None
     replyTo: Optional[ReplyInfoSchema] = None
 
+
 class UpdateMessageSchema(BaseModel):
     text: Optional[str] = None
     reactions: Optional[dict] = None
     isStarred: Optional[bool] = None
     isEdited: Optional[bool] = None
 
+
+def _iso_dt(val: Any) -> Optional[str]:
+    if isinstance(val, datetime):
+        return val.isoformat()
+    if isinstance(val, str):
+        return val
+    return None
+
+
 @router.get("/summary/recent")
 async def get_recent_chat_summaries(
-    db: AsyncSession = Depends(get_db),
-    current_user: Any = Depends(get_current_user)
+    db: AsyncDatabase = Depends(get_db),
+    current_user: Any = Depends(get_current_user),
 ):
-    user_id = str(getattr(current_user, 'id', ''))
-    user_email = str(getattr(current_user, 'email', '')).lower().strip()
-    user_role = str(getattr(current_user, 'role', ''))
-
+    user_id = str(getattr(current_user, "id", ""))
+    user_email = str(getattr(current_user, "email", "")).lower().strip()
+    user_role = str(getattr(current_user, "role", ""))
     my_ids = list(expand_identifiers(user_id, user_email, user_role))
 
-    result = await db.execute(
-        select(ChatMessage)
-        .where(
-            or_(
-                ChatMessage.sender.in_(my_ids),
-                ChatMessage.contact_id.in_(my_ids)
-            )
-        )
-        .order_by(ChatMessage.created_at.desc())
-        .limit(200)
+    records = await find_all_docs(
+        db,
+        COLL_CHAT,
+        {"$or": [{"sender": {"$in": my_ids}}, {"contact_id": {"$in": my_ids}}]},
+        sort=[("created_at", DESCENDING)],
+        limit=200,
+        entity="chat messages",
     )
-    records = result.scalars().all()
 
-    # Calculate unread counts
-    unread_res = await db.execute(
-        select(ChatMessage.sender, func.count(ChatMessage.id))
-        .where(
-            and_(
-                ChatMessage.contact_id.in_(my_ids),
-                ChatMessage.status != "read"
-            )
-        )
-        .group_by(ChatMessage.sender)
-    )
-    raw_unread_counts = {r[0]: r[1] for r in unread_res.all()}
+    async def _agg_unread() -> Dict[str, int]:
+        pipeline = [
+            {"$match": {"contact_id": {"$in": my_ids}, "status": {"$ne": "read"}}},
+            {"$group": {"_id": "$sender", "cnt": {"$sum": 1}}},
+        ]
+        cursor = await db[COLL_CHAT].aggregate(pipeline)
+        rows = await cursor.to_list(length=None)
+        return {r["_id"]: int(r["cnt"]) for r in rows if r.get("_id")}
+
+    raw_unread_counts = await run_mongo_op(_agg_unread, entity="chat unread summary")
 
     summary: dict = {}
     for m in records:
-        other_party = m.contact_id if m.sender in my_ids else m.sender
+        other_party = m.get("contact_id") if m.get("sender") in my_ids else m.get("sender")
         if other_party in ADMIN_IDENTIFIERS:
             other_party = "emp-admin"
-        if other_party not in summary:
-            # Aggregate unread
+        if other_party and other_party not in summary:
             unread_cnt = 0
             if other_party == "emp-admin":
                 for adm_id in ADMIN_IDENTIFIERS:
@@ -234,65 +253,63 @@ async def get_recent_chat_summaries(
             else:
                 unread_cnt = raw_unread_counts.get(other_party, 0)
 
+            att = m.get("attachment")
             summary[other_party] = {
-                "lastMessage": m.text or (m.attachment.get("name", "Attachment") if m.attachment else "Message"),
-                "time": m.time or "",
-                "createdAt": m.created_at.isoformat() if m.created_at else None,
-                "sender": "me" if m.sender in my_ids else "them",
-                "unread": unread_cnt
+                "lastMessage": m.get("text") or (att.get("name", "Attachment") if isinstance(att, dict) else "Message"),
+                "time": m.get("time") or "",
+                "createdAt": _iso_dt(m.get("created_at")),
+                "sender": "me" if m.get("sender") in my_ids else "them",
+                "unread": unread_cnt,
             }
     return summary
 
-def _serialize_message(m: ChatMessage, my_ids: set[str] | list[str]) -> dict:
-    is_me = (m.sender in my_ids) or (m.sender == "me")
+
+def _serialize_message(m: Dict[str, Any], my_ids: set[str] | list[str]) -> dict:
+    is_me = (m.get("sender") in my_ids) or (m.get("sender") == "me")
     return {
-        "id": m.id,
-        "text": m.text or "",
+        "id": m["id"],
+        "text": m.get("text") or "",
         "sender": "me" if is_me else "them",
-        "time": m.time,
-        "createdAt": m.created_at.isoformat() if m.created_at else None,
-        "status": m.status,
-        "attachment": m.attachment,
-        "replyTo": m.reply_to,
-        "reactions": m.reactions or {},
-        "isStarred": m.is_starred,
-        "isForwarded": m.is_forwarded,
-        "isEdited": m.is_edited,
+        "time": m.get("time"),
+        "createdAt": _iso_dt(m.get("created_at")),
+        "status": m.get("status"),
+        "attachment": m.get("attachment"),
+        "replyTo": m.get("reply_to"),
+        "reactions": m.get("reactions") or {},
+        "isStarred": m.get("is_starred", False),
+        "isForwarded": m.get("is_forwarded", False),
+        "isEdited": m.get("is_edited", False),
     }
 
 
 async def _mark_incoming_read_and_notify(
-    db: AsyncSession,
+    db: AsyncDatabase,
     my_ids: list[str],
     target_ids: list[str],
     reader_id: str,
 ) -> None:
     try:
-        res = await db.execute(
-            update(ChatMessage)
-            .where(
-                and_(
-                    ChatMessage.sender.in_(target_ids),
-                    ChatMessage.contact_id.in_(my_ids),
-                    ChatMessage.status != "read",
-                )
-            )
-            .values(status="read")
+        res = await db[COLL_CHAT].update_many(
+            {
+                "sender": {"$in": target_ids},
+                "contact_id": {"$in": my_ids},
+                "status": {"$ne": "read"},
+            },
+            {"$set": {"status": "read"}},
         )
-        if res.rowcount and res.rowcount > 0:
-            await db.commit()
+        if res.modified_count and res.modified_count > 0:
             await manager.send_to_identifiers(
                 {"type": "messages_read", "contactId": reader_id, "altContactIds": my_ids},
                 target_ids,
             )
     except Exception:
-        await db.rollback()
+        pass
 
 
 @router.post("/{contact_id}/read")
 async def mark_chat_read(
     contact_id: str,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncDatabase = Depends(get_db),
     current_user: Any = Depends(get_current_user),
 ):
     user_id = str(getattr(current_user, "id", ""))
@@ -307,99 +324,91 @@ async def mark_chat_read(
 
 @router.get("/{contact_id}")
 async def get_chat_messages(
-    contact_id: str, 
+    contact_id: str,
     response: Response,
-    db: AsyncSession = Depends(get_db),
-    current_user: Any = Depends(get_current_user)
+    db: AsyncDatabase = Depends(get_db),
+    current_user: Any = Depends(get_current_user),
 ):
-    # Disable caching for real-time chat fetching
     response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
     response.headers["Pragma"] = "no-cache"
     response.headers["Expires"] = "0"
-    user_id = str(getattr(current_user, 'id', ''))
-    user_email = str(getattr(current_user, 'email', '')).lower().strip()
-    user_role = str(getattr(current_user, 'role', ''))
+    user_id = str(getattr(current_user, "id", ""))
+    user_email = str(getattr(current_user, "email", "")).lower().strip()
+    user_role = str(getattr(current_user, "role", ""))
 
     my_ids = list(expand_identifiers(user_id, user_email, user_role))
     target_ids = list(expand_identifiers(contact_id))
 
-    # Auto-mark incoming unread messages as read and notify sender via WS
     await _mark_incoming_read_and_notify(db, my_ids, target_ids, user_id or user_email)
 
-    # Fetch 2-way messages strictly between current user and target contact
-    result = await db.execute(
-        select(ChatMessage)
-        .where(
-            or_(
-                and_(ChatMessage.sender.in_(my_ids), ChatMessage.contact_id.in_(target_ids)),
-                and_(ChatMessage.sender.in_(target_ids), ChatMessage.contact_id.in_(my_ids)),
-            )
-        )
-        .order_by(ChatMessage.created_at.asc())
+    records = await find_all_docs(
+        db,
+        COLL_CHAT,
+        {
+            "$or": [
+                {"sender": {"$in": my_ids}, "contact_id": {"$in": target_ids}},
+                {"sender": {"$in": target_ids}, "contact_id": {"$in": my_ids}},
+            ]
+        },
+        sort=[("created_at", ASCENDING)],
+        entity="chat messages",
     )
-    records = result.scalars().all()
     return [_serialize_message(m, my_ids) for m in records]
+
 
 @router.post("/{contact_id}", status_code=status.HTTP_201_CREATED)
 async def create_chat_message(
-    contact_id: str, 
-    payload: SendMessageSchema, 
-    db: AsyncSession = Depends(get_db),
-    current_user: Any = Depends(get_current_user)
+    contact_id: str,
+    payload: SendMessageSchema,
+    db: AsyncDatabase = Depends(get_db),
+    current_user: Any = Depends(get_current_user),
 ):
     msg_id = f"msg-{uuid.uuid4().hex[:10]}"
-    user_id = str(getattr(current_user, 'id', ''))
-    user_email = str(getattr(current_user, 'email', '')).lower().strip()
-    user_role = str(getattr(current_user, 'role', ''))
+    user_id = str(getattr(current_user, "id", ""))
+    user_email = str(getattr(current_user, "email", "")).lower().strip()
+    user_role = str(getattr(current_user, "role", ""))
 
     sender_id = user_id or user_email
     my_ids = list(expand_identifiers(user_id, user_email, user_role))
     target_ids = list(expand_identifiers(contact_id))
-    
-    async def _insert(session: AsyncSession) -> ChatMessage:
-        msg = ChatMessage(
-            id=msg_id,
-            contact_id=str(contact_id),
-            text=payload.text,
-            sender=sender_id,
-            time=payload.time,
-            status=payload.status or "sent",
-            attachment=payload.attachment.model_dump() if payload.attachment else None,
-            reply_to=payload.replyTo.model_dump() if payload.replyTo else None,
-            reactions={},
-            is_starred=False,
-            is_forwarded=False,
-            is_edited=False
-        )
-        session.add(msg)
-        await session.commit()
-        await session.refresh(msg)
-        return msg
 
-    msg = await run_with_db_retry(db, _insert, entity="chat message")
-    
-    msg_dict = {
-        "id": msg.id,
-        "text": msg.text or "",
-        "sender": "them", # From the perspective of the receiver
-        "time": msg.time,
-        "createdAt": msg.created_at.isoformat() if msg.created_at else None,
-        "status": msg.status,
-        "attachment": msg.attachment,
-        "replyTo": msg.reply_to,
-        "reactions": msg.reactions or {},
-        "isStarred": msg.is_starred,
-        "isForwarded": msg.is_forwarded,
-        "isEdited": msg.is_edited
+    doc = {
+        "id": msg_id,
+        "contact_id": str(contact_id),
+        "text": payload.text,
+        "sender": sender_id,
+        "time": payload.time,
+        "status": payload.status or "sent",
+        "attachment": payload.attachment.model_dump() if payload.attachment else None,
+        "reply_to": payload.replyTo.model_dump() if payload.replyTo else None,
+        "reactions": {},
+        "is_starred": False,
+        "is_forwarded": False,
+        "is_edited": False,
+        "created_at": utc_now(),
     }
-    
-    # Notify target user via websocket (deduplicated across aliases)
+    msg = await insert_doc(db, COLL_CHAT, doc, entity="chat message")
+
+    msg_dict = {
+        "id": msg["id"],
+        "text": msg.get("text") or "",
+        "sender": "them",
+        "time": msg.get("time"),
+        "createdAt": _iso_dt(msg.get("created_at")),
+        "status": msg.get("status"),
+        "attachment": msg.get("attachment"),
+        "replyTo": msg.get("reply_to"),
+        "reactions": msg.get("reactions") or {},
+        "isStarred": msg.get("is_starred", False),
+        "isForwarded": msg.get("is_forwarded", False),
+        "isEdited": msg.get("is_edited", False),
+    }
+
     await manager.send_to_identifiers(
         {"type": "new_message", "contactId": sender_id, "altContactIds": my_ids, "message": msg_dict},
         target_ids,
     )
-    
-    # Also notify other tabs of the sender
+
     msg_dict_me = {**msg_dict, "sender": "me"}
     await manager.send_to_identifiers(
         {"type": "new_message", "contactId": str(contact_id), "altContactIds": target_ids, "message": msg_dict_me},
@@ -408,16 +417,15 @@ async def create_chat_message(
 
     return msg_dict_me
 
+
 @router.put("/message/{msg_id}")
 async def update_chat_message(
     msg_id: str,
     payload: UpdateMessageSchema,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncDatabase = Depends(get_db),
     current_user: Any = Depends(get_current_user),
 ):
-    result = await db.execute(select(ChatMessage).where(ChatMessage.id == str(msg_id)))
-    msg = result.scalar_one_or_none()
-    
+    msg = await find_one_doc(db, COLL_CHAT, {"id": str(msg_id)}, entity="chat message")
     if not msg:
         raise HTTPException(status_code=404, detail="Message not found")
 
@@ -426,49 +434,49 @@ async def update_chat_message(
     user_role = str(getattr(current_user, "role", ""))
     my_ids = expand_identifiers(user_id, user_email, user_role)
 
-    sender_aliases = expand_identifiers(msg.sender)
-    contact_aliases = expand_identifiers(str(msg.contact_id))
+    sender_aliases = expand_identifiers(msg["sender"])
+    contact_aliases = expand_identifiers(str(msg["contact_id"]))
 
-    is_sender = msg.sender in my_ids or bool(my_ids & sender_aliases)
-    is_participant = is_sender or (str(msg.contact_id) in my_ids) or bool(my_ids & contact_aliases)
+    is_sender = msg["sender"] in my_ids or bool(my_ids & sender_aliases)
+    is_participant = is_sender or (str(msg["contact_id"]) in my_ids) or bool(my_ids & contact_aliases)
 
     if not is_participant:
         raise HTTPException(status_code=403, detail="Not authorized to update this message")
     if payload.text is not None and not is_sender:
         raise HTTPException(status_code=403, detail="Only the sender can edit a message")
-        
-    if payload.text is not None:
-        msg.text = payload.text
-        msg.is_edited = True
-    if payload.reactions is not None:
-        msg.reactions = payload.reactions
-    if payload.isStarred is not None:
-        msg.is_starred = payload.isStarred
 
-    await commit_with_handling(db, entity="chat message", refresh_obj=msg)
-    
+    updates: Dict[str, Any] = {}
+    if payload.text is not None:
+        updates["text"] = payload.text
+        updates["is_edited"] = True
+    if payload.reactions is not None:
+        updates["reactions"] = payload.reactions
+    if payload.isStarred is not None:
+        updates["is_starred"] = payload.isStarred
+
+    msg = await update_doc(db, COLL_CHAT, {"id": str(msg_id)}, updates, entity="chat message")
+
     base_dict = {
-        "id": msg.id,
-        "text": msg.text or "",
-        "time": msg.time,
-        "createdAt": msg.created_at.isoformat() if msg.created_at else None,
-        "status": msg.status,
-        "attachment": msg.attachment,
-        "replyTo": msg.reply_to,
-        "reactions": msg.reactions or {},
-        "isStarred": msg.is_starred,
-        "isForwarded": msg.is_forwarded,
-        "isEdited": msg.is_edited,
+        "id": msg["id"],
+        "text": msg.get("text") or "",
+        "time": msg.get("time"),
+        "createdAt": _iso_dt(msg.get("created_at")),
+        "status": msg.get("status"),
+        "attachment": msg.get("attachment"),
+        "replyTo": msg.get("reply_to"),
+        "reactions": msg.get("reactions") or {},
+        "isStarred": msg.get("is_starred", False),
+        "isForwarded": msg.get("is_forwarded", False),
+        "isEdited": msg.get("is_edited", False),
     }
-    
+
     msg_for_sender = {**base_dict, "sender": "me"}
     msg_for_receiver = {**base_dict, "sender": "them"}
 
-    # Send perspective-accurate updates to receiver & sender tabs
     await manager.send_to_identifiers(
         {
             "type": "update_message",
-            "contactId": msg.sender,
+            "contactId": msg["sender"],
             "altContactIds": list(sender_aliases),
             "message": msg_for_receiver,
         },
@@ -477,7 +485,7 @@ async def update_chat_message(
     await manager.send_to_identifiers(
         {
             "type": "update_message",
-            "contactId": str(msg.contact_id),
+            "contactId": str(msg["contact_id"]),
             "altContactIds": list(contact_aliases),
             "message": msg_for_sender,
         },
@@ -486,14 +494,14 @@ async def update_chat_message(
 
     return msg_for_sender if is_sender else msg_for_receiver
 
+
 @router.delete("/message/{msg_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_chat_message(
     msg_id: str,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncDatabase = Depends(get_db),
     current_user: Any = Depends(get_current_user),
 ):
-    result = await db.execute(select(ChatMessage).where(ChatMessage.id == str(msg_id)))
-    msg = result.scalar_one_or_none()
+    msg = await find_one_doc(db, COLL_CHAT, {"id": str(msg_id)}, entity="chat message")
     if not msg:
         raise HTTPException(status_code=404, detail="Message not found")
 
@@ -502,18 +510,16 @@ async def delete_chat_message(
     user_role = str(getattr(current_user, "role", ""))
     my_ids = expand_identifiers(user_id, user_email, user_role)
 
-    sender_aliases = expand_identifiers(msg.sender)
-    if msg.sender not in my_ids and not (my_ids & sender_aliases):
+    sender_aliases = expand_identifiers(msg["sender"])
+    if msg["sender"] not in my_ids and not (my_ids & sender_aliases):
         raise HTTPException(status_code=403, detail="Only the sender can delete this message")
-        
-    sender = msg.sender
-    contact_id = str(msg.contact_id)
+
+    sender = msg["sender"]
+    contact_id = str(msg["contact_id"])
     contact_aliases = expand_identifiers(contact_id)
-    
-    await db.delete(msg)
-    await commit_with_handling(db, entity="chat message", conflict_status=409)
-    
-    # Notify both participants of deletion
+
+    await delete_doc(db, COLL_CHAT, {"id": str(msg_id)}, entity="chat message")
+
     await manager.send_to_identifiers(
         {"type": "delete_message", "contactId": sender, "altContactIds": list(sender_aliases), "messageId": msg_id},
         contact_aliases,

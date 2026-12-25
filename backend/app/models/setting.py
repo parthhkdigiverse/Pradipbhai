@@ -1,45 +1,24 @@
-from sqlalchemy import Column, String, Boolean, Integer, Float
-from app.database import Base
+from typing import Any, Dict
 
 
-class SystemSetting(Base):
-    __tablename__ = "system_settings"
-
-    id = Column(String(50), primary_key=True, default="default")
-    date_format = Column(String(30), default="DD-MM-YYYY")
-    time_format = Column(String(10), default="12h")
-    overtime_alerts = Column(Boolean, default=True)
-    overtime_hours_limit = Column(Integer, default=40)
-    auto_punch_out = Column(Boolean, default=False)
-    auto_punch_out_hours_limit = Column(Integer, default=12)
-    email_notifications = Column(Boolean, default=True)
-    slack_integration = Column(Boolean, default=False)
-    auto_convert_leads = Column(Boolean, default=True)
-    inactivity_timeout_enabled = Column(Boolean, default=True)
-    inactivity_timeout_minutes = Column(Integer, default=15)
-    office_start_time = Column(String(10), default="09:00")
-    late_buffer_minutes = Column(Integer, default=15)
-    enable_late_penalty = Column(Boolean, default=True)
-    late_penalty_action = Column(String(20), default="warning")
-    late_penalty_amount = Column(Float, default=50.0)
-
-    def to_dict(self) -> dict:
-        return {
-            "id": self.id,
-            "dateFormat": self.date_format or "DD-MM-YYYY",
-            "timeFormat": self.time_format or "12h",
-            "overtimeAlerts": bool(self.overtime_alerts),
-            "overtimeHoursLimit": int(self.overtime_hours_limit or 40),
-            "autoPunchOut": bool(self.auto_punch_out),
-            "autoPunchOutHoursLimit": int(self.auto_punch_out_hours_limit or 12),
-            "emailNotifications": bool(self.email_notifications),
-            "slackIntegration": bool(self.slack_integration),
-            "autoConvertLeads": bool(self.auto_convert_leads),
-            "inactivityTimeoutEnabled": bool(self.inactivity_timeout_enabled),
-            "inactivityTimeoutMinutes": int(self.inactivity_timeout_minutes or 15),
-            "officeStartTime": self.office_start_time or "09:00",
-            "lateBufferMinutes": int(self.late_buffer_minutes if self.late_buffer_minutes is not None else 15),
-            "enableLatePenalty": bool(self.enable_late_penalty),
-            "latePenaltyAction": self.late_penalty_action or "warning",
-            "latePenaltyAmount": float(self.late_penalty_amount if self.late_penalty_amount is not None else 50.0),
-        }
+def setting_doc_to_dict(doc: Dict[str, Any] | None) -> Dict[str, Any]:
+    src = doc or {}
+    return {
+        "id": src.get("id") or "default",
+        "dateFormat": src.get("date_format") or "DD-MM-YYYY",
+        "timeFormat": src.get("time_format") or "12h",
+        "overtimeAlerts": True if src.get("overtime_alerts") is None else bool(src.get("overtime_alerts")),
+        "overtimeHoursLimit": int(src.get("overtime_hours_limit") if src.get("overtime_hours_limit") is not None else 40),
+        "autoPunchOut": bool(src.get("auto_punch_out", False)),
+        "autoPunchOutHoursLimit": int(src.get("auto_punch_out_hours_limit") if src.get("auto_punch_out_hours_limit") is not None else 12),
+        "emailNotifications": True if src.get("email_notifications") is None else bool(src.get("email_notifications")),
+        "slackIntegration": bool(src.get("slack_integration", False)),
+        "autoConvertLeads": True if src.get("auto_convert_leads") is None else bool(src.get("auto_convert_leads")),
+        "inactivityTimeoutEnabled": True if src.get("inactivity_timeout_enabled") is None else bool(src.get("inactivity_timeout_enabled")),
+        "inactivityTimeoutMinutes": int(src.get("inactivity_timeout_minutes") or 15),
+        "officeStartTime": src.get("office_start_time") or "09:00",
+        "lateBufferMinutes": int(src.get("late_buffer_minutes") if src.get("late_buffer_minutes") is not None else 15),
+        "enableLatePenalty": True if src.get("enable_late_penalty") is None else bool(src.get("enable_late_penalty")),
+        "latePenaltyAction": src.get("late_penalty_action") or "warning",
+        "latePenaltyAmount": float(src.get("late_penalty_amount") if src.get("late_penalty_amount") is not None else 50.0),
+    }

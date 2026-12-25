@@ -2,11 +2,11 @@ import uuid
 from datetime import date as dt_date
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import delete, select
-from app.database import get_db
-from app.db_utils import commit_with_handling, run_with_db_retry
-from app.models.holiday import Holiday, WorkingSunday
+from pymongo import ASCENDING
+from pymongo.asynchronous.database import AsyncDatabase
+
+from app.database import COLL_HOLIDAYS, COLL_WORKING_SUNDAYS, get_db
+from app.db_utils import delete_doc, delete_many_docs, find_all_docs, find_one_doc, insert_doc, utc_now
 from app.models.staff import Staff
 from app.schemas.holiday import HolidayCreate, HolidayOut, WorkingSundayPayload
 from app.api.deps import require_permission
@@ -14,67 +14,68 @@ from app.api.deps import require_permission
 router = APIRouter(prefix="/holidays", tags=["Holidays"])
 
 
-async def _get_working_sunday_dates(db: AsyncSession) -> List[str]:
-    result = await db.execute(select(WorkingSunday.date).order_by(WorkingSunday.date))
-    return [row[0] for row in result.all() if row[0]]
+async def _get_working_sunday_dates(db: AsyncDatabase) -> List[str]:
+    docs = await find_all_docs(
+        db,
+        COLL_WORKING_SUNDAYS,
+        sort=[("date", ASCENDING)],
+        entity="working sundays",
+    )
+    return [d["date"] for d in docs if d.get("date")]
 
 
 @router.get("", response_model=List[HolidayOut])
-async def get_holidays(db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(Holiday))
-    return result.scalars().all()
+async def get_holidays(db: AsyncDatabase = Depends(get_db)):
+    return await find_all_docs(db, COLL_HOLIDAYS, entity="holidays")
 
 
 @router.post("", response_model=HolidayOut, status_code=status.HTTP_201_CREATED)
 async def create_holiday(
     hol_in: HolidayCreate,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncDatabase = Depends(get_db),
     _: Staff = Depends(require_permission("Manage Holidays")),
 ):
+    await delete_many_docs(db, COLL_WORKING_SUNDAYS, {"date": hol_in.date}, entity="working sunday")
     hol_id = hol_in.id or f"hol-{uuid.uuid4().hex[:8]}"
-
-    async def _insert(session: AsyncSession) -> dict:
-        await session.execute(delete(WorkingSunday).where(WorkingSunday.date == hol_in.date))
-        hol = Holiday(
-            id=hol_id,
-            date=hol_in.date,
-            name=hol_in.name,
-            type=hol_in.type or "National",
-        )
-        session.add(hol)
-        await session.commit()
-        await session.refresh(hol)
-        return HolidayOut.model_validate(hol).model_dump()
-
-    return await run_with_db_retry(db, _insert, entity="holiday")
+    doc = {
+        "id": hol_id,
+        "date": hol_in.date,
+        "name": hol_in.name,
+        "type": hol_in.type or "National",
+        "created_at": utc_now(),
+    }
+    created = await insert_doc(db, COLL_HOLIDAYS, doc, entity="holiday")
+    return HolidayOut.model_validate(created).model_dump()
 
 
 @router.get("/working-sundays", response_model=List[str])
-async def get_working_sundays(db: AsyncSession = Depends(get_db)):
+async def get_working_sundays(db: AsyncDatabase = Depends(get_db)):
     return await _get_working_sunday_dates(db)
 
 
 @router.post("/working-sundays", response_model=List[str], status_code=status.HTTP_201_CREATED)
 async def mark_sunday_working(
     payload: WorkingSundayPayload,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncDatabase = Depends(get_db),
     _: Staff = Depends(require_permission("Manage Holidays")),
 ):
-    async def _mark(session: AsyncSession) -> List[str]:
-        existing = await session.execute(select(WorkingSunday).where(WorkingSunday.date == payload.date))
-        if not existing.scalar_one_or_none():
-            session.add(WorkingSunday(date=payload.date))
-            await session.commit()
-        return await _get_working_sunday_dates(session)
-
-    return await run_with_db_retry(db, _mark, entity="working sunday")
+    existing = await find_one_doc(db, COLL_WORKING_SUNDAYS, {"date": payload.date}, entity="working sunday")
+    if not existing:
+        await insert_doc(
+            db,
+            COLL_WORKING_SUNDAYS,
+            {"date": payload.date, "created_at": utc_now()},
+            pk_field="date",
+            entity="working sunday",
+        )
+    return await _get_working_sunday_dates(db)
 
 
 @router.delete("/working-sundays", response_model=List[str])
 async def restore_working_sundays(
     year: Optional[int] = Query(default=None, ge=1900, le=2100),
     date_str: Optional[str] = Query(default=None, alias="date"),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncDatabase = Depends(get_db),
     _: Staff = Depends(require_permission("Manage Holidays")),
 ):
     if date_str:
@@ -82,24 +83,20 @@ async def restore_working_sundays(
             normalized = dt_date.fromisoformat(date_str.strip()[:10]).isoformat()
         except ValueError as exc:
             raise HTTPException(status_code=400, detail="Invalid date format, expected YYYY-MM-DD") from exc
-        await db.execute(delete(WorkingSunday).where(WorkingSunday.date == normalized))
+        await delete_many_docs(db, COLL_WORKING_SUNDAYS, {"date": normalized}, entity="working sunday")
     elif year is not None:
-        await db.execute(delete(WorkingSunday).where(WorkingSunday.date.like(f"{year}-%")))
+        await delete_many_docs(db, COLL_WORKING_SUNDAYS, {"date": {"$regex": f"^{year}-"}}, entity="working sunday")
     else:
-        await db.execute(delete(WorkingSunday))
-    await commit_with_handling(db, entity="working sunday")
+        await delete_many_docs(db, COLL_WORKING_SUNDAYS, {}, entity="working sunday")
     return await _get_working_sunday_dates(db)
 
 
 @router.delete("/{hol_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_holiday(
     hol_id: str,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncDatabase = Depends(get_db),
     _: Staff = Depends(require_permission("Manage Holidays")),
 ):
-    result = await db.execute(select(Holiday).where(Holiday.id == hol_id))
-    hol = result.scalar_one_or_none()
-    if not hol:
+    deleted = await delete_doc(db, COLL_HOLIDAYS, {"id": hol_id}, entity="holiday")
+    if not deleted:
         raise HTTPException(status_code=404, detail="Holiday not found")
-    await db.delete(hol)
-    await commit_with_handling(db, entity="holiday", conflict_status=409)

@@ -1,11 +1,11 @@
 # Alpha Creative CRM / ERP System
 
-A full-stack Enterprise Resource Planning and Customer Relationship Management solution built with FastAPI, React 19, Vite, MySQL, and Redis.
+A full-stack Enterprise Resource Planning and Customer Relationship Management solution built with FastAPI, React 19, Vite, MongoDB, and Redis.
 
 ## 🚀 Tech Stack
 
-- **Backend:** Python 3.13, FastAPI, SQLAlchemy (Async), Pydantic v2, Python-Jose (JWT Auth)
-- **Database & Cache:** MySQL / MariaDB, Redis (Async Caching)
+- **Backend:** Python 3.13, FastAPI, PyMongo (Async), Pydantic v2, Python-Jose (JWT Auth)
+- **Database & Cache:** MongoDB Atlas / MongoDB 7+, Redis (Async Caching)
 - **Frontend:** React 19, TypeScript, Vite, TailwindCSS v4, Lucide React
 - **Orchestration:** Monorepo process manager via root `main.py`
 
@@ -15,7 +15,7 @@ A full-stack Enterprise Resource Planning and Customer Relationship Management s
 
 - **Python:** 3.11+
 - **Node.js:** 18+
-- **Database:** MySQL 8.0+ running on `127.0.0.1:3306`
+- **Database:** MongoDB Atlas or local MongoDB running on `127.0.0.1:27017`
 - **Cache:** Redis running on `127.0.0.1:6379` (Optional, graceful fallback)
 
 ---
@@ -26,7 +26,7 @@ A full-stack Enterprise Resource Planning and Customer Relationship Management s
 ├── backend/            # FastAPI Async REST API
 │   ├── app/
 │   │   ├── api/        # Endpoint routers (Auth, Clients, Staff, Jobs, etc.)
-│   │   ├── models/     # SQLAlchemy ORM models
+│   │   ├── models/     # Document models & serializers
 │   │   ├── schemas/    # Pydantic validation schemas
 │   │   ├── config.py   # System configuration & environment loading
 │   │   └── cache.py    # Redis caching layer
@@ -50,12 +50,8 @@ Configure system environment settings in the root `.env` file:
 BACKEND_PORT=8000
 FRONTEND_PORT=5173
 
-DB_HOST=127.0.0.1
-DB_PORT=3306
-DB_USER=root
-DB_PASSWORD=
-DB_NAME=alpha_creative_db
-DATABASE_URL=mysql+aiomysql://root:@127.0.0.1:3306/alpha_creative_db
+MONGO_URL=mongodb+srv://username:password@cluster0.example.mongodb.net/?retryWrites=true&w=majority
+MONGO_DB=alpha_db
 
 REDIS_URL=redis://127.0.0.1:6379/0
 SECRET_KEY=your_secure_jwt_secret_key_here

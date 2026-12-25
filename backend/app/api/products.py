@@ -1,16 +1,15 @@
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func
+from pymongo.asynchronous.database import AsyncDatabase
 from typing import List, Optional
 from pydantic import BaseModel
 
-from app.database import get_db
-from app.db_utils import commit_with_handling, run_read_with_db_retry, run_with_db_retry
-from app.models.product import Product
+from app.database import COLL_PRODUCTS, get_db
+from app.db_utils import ci_exact_regex, delete_doc, find_all_docs, find_one_doc, insert_doc, update_doc
 from app.models.staff import Staff
 from app.api.deps import require_permission
 
 router = APIRouter(prefix="/products", tags=["Products"])
+
 
 class ProductBase(BaseModel):
     id: str
@@ -23,8 +22,10 @@ class ProductBase(BaseModel):
     estimatedTime: Optional[float] = None
     estimatedTimeUnit: Optional[str] = "Hours"
 
+
 class ProductCreate(ProductBase):
     pass
+
 
 class ProductUpdate(BaseModel):
     name: Optional[str] = None
@@ -36,117 +37,98 @@ class ProductUpdate(BaseModel):
     estimatedTime: Optional[float] = None
     estimatedTimeUnit: Optional[str] = None
 
+
 class ProductOut(ProductBase):
     class Config:
         from_attributes = True
 
 
 @router.get("", response_model=List[ProductOut])
-async def get_products(db: AsyncSession = Depends(get_db)):
-    async def _fetch(session: AsyncSession):
-        result = await session.execute(select(Product))
-        return result.scalars().all()
-
-    return await run_read_with_db_retry(db, _fetch)
+async def get_products(db: AsyncDatabase = Depends(get_db)):
+    return await find_all_docs(db, COLL_PRODUCTS, entity="products")
 
 
 @router.post("", response_model=ProductOut, status_code=201)
 async def create_product(
     product: ProductCreate,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncDatabase = Depends(get_db),
     _: Staff = Depends(require_permission("Manage Products")),
 ):
     clean_name = product.name.strip()
-    dump = product.model_dump(exclude={'estimatedTime', 'estimatedTimeUnit'})
-    dump['name'] = clean_name
+    dump = product.model_dump(exclude={"estimatedTime", "estimatedTimeUnit"})
+    dump["name"] = clean_name
     est_time = product.estimated_time if product.estimated_time is not None else product.estimatedTime
     est_unit = product.estimated_time_unit or product.estimatedTimeUnit or "Hours"
-    dump['estimated_time'] = est_time
-    dump['estimated_time_unit'] = est_unit
+    dump["estimated_time"] = est_time
+    dump["estimated_time_unit"] = est_unit
 
-    async def _create(session: AsyncSession) -> dict:
-        existing = await session.execute(select(Product).where(Product.id == product.id))
-        if existing.scalar_one_or_none():
-            raise HTTPException(status_code=400, detail="Product ID already exists")
+    if await find_one_doc(db, COLL_PRODUCTS, {"id": product.id}, entity="product"):
+        raise HTTPException(status_code=400, detail="Product ID already exists")
 
-        # Check duplicate name + type (case-insensitive name match)
-        duplicate = await session.execute(
-            select(Product).where(
-                func.lower(Product.name) == clean_name.lower(),
-                Product.type == product.type
-            )
+    duplicate = await find_one_doc(
+        db,
+        COLL_PRODUCTS,
+        {"name": ci_exact_regex(clean_name), "type": product.type},
+        entity="product",
+    )
+    if duplicate:
+        raise HTTPException(
+            status_code=400,
+            detail=f"A product named '{clean_name}' with type '{product.type}' already exists.",
         )
-        if duplicate.scalar_one_or_none():
-            raise HTTPException(
-                status_code=400,
-                detail=f"A product named '{clean_name}' with type '{product.type}' already exists."
-            )
 
-        db_product = Product(**dump)
-        session.add(db_product)
-        await session.commit()
-        await session.refresh(db_product)
-        return ProductOut.model_validate(db_product).model_dump()
+    return await insert_doc(db, COLL_PRODUCTS, dump, entity="product", conflict_detail="Product ID already exists")
 
-    return await run_with_db_retry(db, _create, entity="product")
 
 @router.put("/{product_id}", response_model=ProductOut)
 async def update_product(
     product_id: str,
     product_data: ProductUpdate,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncDatabase = Depends(get_db),
     _: Staff = Depends(require_permission("Manage Products")),
 ):
-    result = await db.execute(select(Product).where(Product.id == product_id))
-    db_product = result.scalar_one_or_none()
+    db_product = await find_one_doc(db, COLL_PRODUCTS, {"id": product_id}, entity="product")
     if not db_product:
         raise HTTPException(status_code=404, detail="Product not found")
-    
-    new_name = product_data.name.strip() if product_data.name is not None else db_product.name
-    new_type = product_data.type if product_data.type is not None else db_product.type
 
-    # Check duplicate name + type for other products
-    duplicate = await db.execute(
-        select(Product).where(
-            Product.id != product_id,
-            func.lower(Product.name) == new_name.lower(),
-            Product.type == new_type
-        )
+    new_name = product_data.name.strip() if product_data.name is not None else db_product["name"]
+    new_type = product_data.type if product_data.type is not None else db_product.get("type", "Designing")
+
+    duplicate = await find_one_doc(
+        db,
+        COLL_PRODUCTS,
+        {"id": {"$ne": product_id}, "name": ci_exact_regex(new_name), "type": new_type},
+        entity="product",
     )
-    if duplicate.scalar_one_or_none():
+    if duplicate:
         raise HTTPException(
             status_code=400,
-            detail=f"A product named '{new_name}' with type '{new_type}' already exists."
+            detail=f"A product named '{new_name}' with type '{new_type}' already exists.",
         )
 
     dump = product_data.model_dump(exclude_unset=True)
-    if 'estimatedTime' in dump and 'estimated_time' not in dump:
-        dump['estimated_time'] = dump.pop('estimatedTime')
+    if "name" in dump and dump["name"] is not None:
+        dump["name"] = dump["name"].strip()
+    if "estimatedTime" in dump and "estimated_time" not in dump:
+        dump["estimated_time"] = dump.pop("estimatedTime")
     else:
-        dump.pop('estimatedTime', None)
+        dump.pop("estimatedTime", None)
 
-    if 'estimatedTimeUnit' in dump and 'estimated_time_unit' not in dump:
-        dump['estimated_time_unit'] = dump.pop('estimatedTimeUnit')
+    if "estimatedTimeUnit" in dump and "estimated_time_unit" not in dump:
+        dump["estimated_time_unit"] = dump.pop("estimatedTimeUnit")
     else:
-        dump.pop('estimatedTimeUnit', None)
+        dump.pop("estimatedTimeUnit", None)
 
-    for key, value in dump.items():
-        setattr(db_product, key, value)
-    
-    await commit_with_handling(db, entity="product", refresh_obj=db_product)
-    return db_product
+    return await update_doc(db, COLL_PRODUCTS, {"id": product_id}, dump, entity="product")
+
 
 @router.delete("/{product_id}")
 async def delete_product(
     product_id: str,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncDatabase = Depends(get_db),
     _: Staff = Depends(require_permission("Manage Products")),
 ):
-    result = await db.execute(select(Product).where(Product.id == product_id))
-    db_product = result.scalar_one_or_none()
-    if not db_product:
+    deleted = await delete_doc(db, COLL_PRODUCTS, {"id": product_id}, entity="product")
+    if not deleted:
         raise HTTPException(status_code=404, detail="Product not found")
-    
-    await db.delete(db_product)
-    await commit_with_handling(db, entity="product", conflict_status=409)
     return {"message": "Product deleted successfully"}

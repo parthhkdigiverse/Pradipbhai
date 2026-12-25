@@ -1,108 +1,112 @@
 import uuid
 from typing import List
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func
-from app.database import get_db
-from app.db_utils import commit_with_handling, run_with_db_retry
-from app.models.vendor import Vendor
+from pymongo.asynchronous.database import AsyncDatabase
+
+from app.database import COLL_VENDORS, get_db
+from app.db_utils import (
+    ci_exact_regex,
+    delete_doc,
+    find_all_docs,
+    find_one_doc,
+    insert_doc,
+    update_doc,
+    utc_now,
+)
 from app.models.staff import Staff
 from app.schemas.vendor import VendorCreate, VendorUpdate, VendorOut
 from app.api.deps import require_permission
 
 router = APIRouter(prefix="/vendors", tags=["Vendors"])
 
+
+def _category_query(category: str) -> dict:
+    if category == "Printer":
+        return {"$or": [{"category": "Printer"}, {"category": None}, {"category": {"$exists": False}}]}
+    return {"category": category}
+
+
 @router.get("", response_model=List[VendorOut])
-async def get_vendors(db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(Vendor))
-    return result.scalars().all()
+async def get_vendors(db: AsyncDatabase = Depends(get_db)):
+    return await find_all_docs(db, COLL_VENDORS, entity="vendors")
+
 
 @router.post("", response_model=VendorOut, status_code=status.HTTP_201_CREATED)
 async def create_vendor(
     vendor_in: VendorCreate,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncDatabase = Depends(get_db),
     _: Staff = Depends(require_permission("Manage Vendors")),
 ):
     trimmed_name = vendor_in.name.strip()
     category = vendor_in.category or "Printer"
 
-    # Check duplicate name + category (case-insensitive name match)
-    duplicate = await db.execute(
-        select(Vendor).where(
-            func.lower(Vendor.name) == trimmed_name.lower(),
-            func.coalesce(Vendor.category, "Printer") == category
-        )
+    dup = await find_one_doc(
+        db,
+        COLL_VENDORS,
+        {"name": ci_exact_regex(trimmed_name), **_category_query(category)},
+        entity="vendor",
     )
-    if duplicate.scalar_one_or_none():
+    if dup:
         raise HTTPException(
             status_code=400,
-            detail=f"A vendor named '{trimmed_name}' with category '{category}' already exists."
+            detail=f"A vendor named '{trimmed_name}' with category '{category}' already exists.",
         )
 
     vendor_id = vendor_in.id or f"vendor-{uuid.uuid4().hex[:8]}"
+    doc = {
+        "id": vendor_id,
+        "name": trimmed_name,
+        "description": vendor_in.description,
+        "category": category,
+        "created_at": utc_now(),
+    }
+    return await insert_doc(db, COLL_VENDORS, doc, entity="vendor")
 
-    async def _insert(session: AsyncSession) -> dict:
-        vendor = Vendor(
-            id=vendor_id,
-            name=trimmed_name,
-            description=vendor_in.description,
-            category=category,
-        )
-        session.add(vendor)
-        await session.commit()
-        await session.refresh(vendor)
-        return VendorOut.model_validate(vendor).model_dump()
-
-    return await run_with_db_retry(db, _insert, entity="vendor")
 
 @router.put("/{vendor_id}", response_model=VendorOut)
 async def update_vendor(
     vendor_id: str,
     vendor_in: VendorUpdate,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncDatabase = Depends(get_db),
     _: Staff = Depends(require_permission("Manage Vendors")),
 ):
-    result = await db.execute(select(Vendor).where(Vendor.id == vendor_id))
-    db_vendor = result.scalar_one_or_none()
+    db_vendor = await find_one_doc(db, COLL_VENDORS, {"id": vendor_id}, entity="vendor")
     if not db_vendor:
         raise HTTPException(status_code=404, detail="Vendor not found")
 
-    new_name = vendor_in.name.strip() if vendor_in.name is not None else db_vendor.name
-    new_category = vendor_in.category if vendor_in.category is not None else (db_vendor.category or "Printer")
+    new_name = vendor_in.name.strip() if vendor_in.name is not None else db_vendor["name"]
+    new_category = vendor_in.category if vendor_in.category is not None else (db_vendor.get("category") or "Printer")
 
-    # Check duplicate name + category for other vendors
-    duplicate = await db.execute(
-        select(Vendor).where(
-            Vendor.id != vendor_id,
-            func.lower(Vendor.name) == new_name.lower(),
-            func.coalesce(Vendor.category, "Printer") == new_category
-        )
+    dup = await find_one_doc(
+        db,
+        COLL_VENDORS,
+        {"id": {"$ne": vendor_id}, "name": ci_exact_regex(new_name), **_category_query(new_category)},
+        entity="vendor",
     )
-    if duplicate.scalar_one_or_none():
+    if dup:
         raise HTTPException(
             status_code=400,
-            detail=f"A vendor named '{new_name}' with category '{new_category}' already exists."
+            detail=f"A vendor named '{new_name}' with category '{new_category}' already exists.",
         )
 
+    updates: dict = {}
     if vendor_in.name is not None:
-        db_vendor.name = new_name
+        updates["name"] = new_name
     if vendor_in.description is not None:
-        db_vendor.description = vendor_in.description
+        updates["description"] = vendor_in.description
     if vendor_in.category is not None:
-        db_vendor.category = new_category
+        updates["category"] = new_category
 
-    await commit_with_handling(db, entity="vendor", refresh_obj=db_vendor)
-    return db_vendor
+    updated = await update_doc(db, COLL_VENDORS, {"id": vendor_id}, updates, entity="vendor")
+    return updated
+
 
 @router.delete("/{vendor_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_vendor(
     vendor_id: str,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncDatabase = Depends(get_db),
     _: Staff = Depends(require_permission("Manage Vendors")),
 ):
-    result = await db.execute(select(Vendor).where(Vendor.id == vendor_id))
-    vendor = result.scalar_one_or_none()
-    if not vendor:
+    deleted = await delete_doc(db, COLL_VENDORS, {"id": vendor_id}, entity="vendor")
+    if not deleted:
         raise HTTPException(status_code=404, detail="Vendor not found")
-    await db.delete(vendor)
-    await commit_with_handling(db, entity="vendor", conflict_status=409)

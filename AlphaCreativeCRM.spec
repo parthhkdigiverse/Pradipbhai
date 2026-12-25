@@ -24,11 +24,11 @@ hidden_imports = [
     'uvicorn.lifespan',
     'uvicorn.lifespan.on',
     'uvicorn.lifespan.off',
-    'aiomysql',
-    'aiomysql.sa',
-    'sqlalchemy.dialects.mysql',
-    'sqlalchemy.dialects.mysql.aiomysql',
-    'sqlalchemy.ext.asyncio',
+    'pymongo',
+    'pymongo.asynchronous',
+    'dns',
+    'dns.resolver',
+    'certifi',
     'passlib.handlers.bcrypt',
     'bcrypt',
     'jose',
@@ -38,7 +38,6 @@ hidden_imports = [
     'aiofiles',
     'redis',
     'redis.asyncio',
-    'greenlet',
     'multipart',
 ]
 
@@ -52,6 +51,7 @@ datas = [
 ]
 
 datas += collect_data_files('passlib', include_py_files=True)
+datas += collect_data_files('certifi')
 
 a = Analysis(
     ['desktop_launcher.py'],

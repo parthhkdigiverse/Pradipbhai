@@ -1,12 +1,10 @@
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
-from typing import Dict, Any, Optional
+from fastapi import APIRouter, Depends
+from pymongo.asynchronous.database import AsyncDatabase
+from typing import Dict, Optional
 from pydantic import BaseModel
 
-from app.database import get_db
-from app.db_utils import run_with_db_retry
-from app.models.permission import RolePermission
+from app.database import COLL_PERMISSIONS, get_db
+from app.db_utils import find_all_docs, find_one_doc, upsert_doc
 from app.models.staff import Staff
 from app.api.deps import require_permission
 
@@ -84,56 +82,53 @@ DEFAULT_PERMISSIONS: Dict[str, Dict[str, bool]] = {
     }
 }
 
+
 class TogglePermissionRequest(BaseModel):
     role: str
     action: str
     allowed: Optional[bool] = None
 
+
 @router.get("")
-async def get_permissions(db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(RolePermission))
-    records = result.scalars().all()
-    
-    # Start with deep copy of defaults
-    output = {
-        role: dict(actions) for role, actions in DEFAULT_PERMISSIONS.items()
-    }
-    
-    # Override with database records
+async def get_permissions(db: AsyncDatabase = Depends(get_db)):
+    records = await find_all_docs(db, COLL_PERMISSIONS, entity="permissions")
+    output = {role: dict(actions) for role, actions in DEFAULT_PERMISSIONS.items()}
     for item in records:
-        if item.role not in output:
-            output[item.role] = {}
-        output[item.role][item.action] = item.allowed
-        
+        role = item.get("role")
+        action = item.get("action")
+        if role and action:
+            if role not in output:
+                output[role] = {}
+            output[role][action] = bool(item.get("allowed"))
     return output
+
 
 @router.post("/toggle")
 async def toggle_permission(
     payload: TogglePermissionRequest,
-    db: AsyncSession = Depends(get_db),
-    _current_user: Staff = Depends(require_permission("Edit Permissions"))
+    db: AsyncDatabase = Depends(get_db),
+    _current_user: Staff = Depends(require_permission("Edit Permissions")),
 ):
     perm_id = f"perm-{payload.role}-{payload.action.replace(' ', '-').replace('/', '-')}"
+    record = await find_one_doc(db, COLL_PERMISSIONS, {"id": perm_id}, entity="permission")
 
-    async def _toggle(session: AsyncSession) -> dict:
-        result = await session.execute(select(RolePermission).where(RolePermission.id == perm_id))
-        record = result.scalars().first()
+    if record is not None:
+        new_val = not bool(record.get("allowed")) if payload.allowed is None else bool(payload.allowed)
+    else:
+        current_default = DEFAULT_PERMISSIONS.get(payload.role, {}).get(payload.action, False)
+        new_val = not current_default if payload.allowed is None else bool(payload.allowed)
 
-        if record:
-            new_val = not record.allowed if payload.allowed is None else payload.allowed
-            record.allowed = new_val
-        else:
-            current_default = DEFAULT_PERMISSIONS.get(payload.role, {}).get(payload.action, False)
-            new_val = not current_default if payload.allowed is None else payload.allowed
-            record = RolePermission(
-                id=perm_id,
-                role=payload.role,
-                action=payload.action,
-                allowed=new_val
-            )
-            session.add(record)
-
-        await session.commit()
-        return await get_permissions(session)
-
-    return await run_with_db_retry(db, _toggle, entity="permission")
+    await upsert_doc(
+        db,
+        COLL_PERMISSIONS,
+        {"id": perm_id},
+        {
+            "id": perm_id,
+            "role": payload.role,
+            "action": payload.action,
+            "allowed": new_val,
+        },
+        pk_value=perm_id,
+        entity="permission",
+    )
+    return await get_permissions(db)

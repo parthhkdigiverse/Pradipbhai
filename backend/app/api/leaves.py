@@ -2,14 +2,28 @@ import uuid
 from datetime import date, timedelta
 from typing import List, Dict
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
-from app.database import get_db
-from app.db_utils import commit_with_handling, run_with_db_retry
-from app.models.leave import LeaveRequest, LeaveBalance
-from app.models.attendance import Attendance
+from pymongo.asynchronous.database import AsyncDatabase
+
+from app.database import (
+    COLL_ATTENDANCE,
+    COLL_HOLIDAYS,
+    COLL_LEAVE_BALANCES,
+    COLL_LEAVE_REQUESTS,
+    COLL_STAFF,
+    COLL_WORKING_SUNDAYS,
+    get_db,
+)
+from app.db_utils import (
+    delete_doc,
+    delete_many_docs,
+    find_all_docs,
+    find_one_doc,
+    insert_doc,
+    update_doc,
+    upsert_doc,
+    utc_now,
+)
 from app.models.staff import Staff
-from app.models.holiday import Holiday, WorkingSunday
 from app.cache import invalidate_cache
 from app.api.deps import get_current_user, require_permission, check_any_permission, is_admin_user, is_admin_or_manager
 from app.schemas.leave import (
@@ -87,47 +101,46 @@ def _leave_month_weights(
     return weights
 
 
-async def _cleanup_leave_attendance(db: AsyncSession, staff_id: str, from_date: str, to_date: str | None) -> bool:
+async def _cleanup_leave_attendance(db: AsyncDatabase, staff_id: str, from_date: str, to_date: str | None) -> bool:
     """Remove auto-created Leave/Half Day attendance rows that have no punch data. Returns whether any rows were deleted."""
     dates = _expand_leave_dates(from_date, to_date)
     if not dates:
         return False
-    res = await db.execute(
-        select(Attendance).where(
-            Attendance.staff_id == staff_id,
-            Attendance.date.in_(dates),
-        )
+    rows = await find_all_docs(
+        db,
+        COLL_ATTENDANCE,
+        {"staff_id": staff_id, "date": {"$in": dates}},
+        entity="attendance",
     )
-    removed = False
-    for att in res.scalars().all():
-        has_punches = bool(att.punches) or bool(att.check_in) or bool(att.check_out)
-        is_leave_status = (att.status == "Leave") or str(att.status or "").startswith("Half Day")
+    removed_ids: List[str] = []
+    for att in rows:
+        has_punches = bool(att.get("punches")) or bool(att.get("check_in")) or bool(att.get("check_out"))
+        is_leave_status = (att.get("status") == "Leave") or str(att.get("status") or "").startswith("Half Day")
         if is_leave_status and not has_punches:
-            await db.delete(att)
-            removed = True
-    return removed
+            removed_ids.append(att["id"])
+    if removed_ids:
+        await delete_many_docs(db, COLL_ATTENDANCE, {"id": {"$in": removed_ids}}, entity="attendance")
+        return True
+    return False
 
 
 @router.get("/requests", response_model=List[LeaveRequestOut])
 async def get_leave_requests(
-    db: AsyncSession = Depends(get_db),
-    current_user: Staff = Depends(get_current_user)
+    db: AsyncDatabase = Depends(get_db),
+    current_user: Staff = Depends(get_current_user),
 ):
     can_view_all = is_admin_or_manager(current_user) or await check_any_permission(
         current_user, ("Approve/Reject Leaves", "View Payroll", "Manage Payroll"), db
     )
-    if can_view_all:
-        result = await db.execute(select(LeaveRequest))
-    else:
-        result = await db.execute(select(LeaveRequest).where(LeaveRequest.staff_id == current_user.id))
-    return result.scalars().all()
+    query = {} if can_view_all else {"staff_id": current_user.id}
+    return await find_all_docs(db, COLL_LEAVE_REQUESTS, query, entity="leave requests")
 
 
 @router.post("/requests", response_model=LeaveRequestOut, status_code=status.HTTP_201_CREATED)
 async def create_leave_request(
     req_in: LeaveRequestCreate,
-    db: AsyncSession = Depends(get_db),
-    current_user: Staff = Depends(require_permission("Apply Leave", "Approve/Reject Leaves"))
+    db: AsyncDatabase = Depends(get_db),
+    current_user: Staff = Depends(require_permission("Apply Leave", "Approve/Reject Leaves")),
 ):
     can_approve = is_admin_or_manager(current_user) or await check_any_permission(current_user, ("Approve/Reject Leaves",), db)
     effective_staff_id = req_in.staff_id if can_approve else current_user.id
@@ -136,16 +149,14 @@ async def create_leave_request(
 
     req_type = req_in.type or "Casual"
 
-    # Enforce Paid Earned Leave monthly quota (1 day/month by default, scaled by LeaveBalance.earned, no carry forward)
     if req_type == "Earned":
-        hol_res = await db.execute(select(Holiday.date))
-        holiday_dates = {row[0] for row in hol_res.all() if row[0]}
-        ws_res = await db.execute(select(WorkingSunday.date))
-        working_sunday_dates = {row[0] for row in ws_res.all() if row[0]}
+        hol_docs = await find_all_docs(db, COLL_HOLIDAYS, entity="holidays")
+        holiday_dates = {h["date"] for h in hol_docs if h.get("date")}
+        ws_docs = await find_all_docs(db, COLL_WORKING_SUNDAYS, entity="working sundays")
+        working_sunday_dates = {ws["date"] for ws in ws_docs if ws.get("date")}
 
-        bal_res = await db.execute(select(LeaveBalance).where(LeaveBalance.staff_id == effective_staff_id))
-        bal = bal_res.scalar_one_or_none()
-        earned_quota = float(bal.earned if bal is not None else 12)
+        bal = await find_one_doc(db, COLL_LEAVE_BALANCES, {"staff_id": effective_staff_id}, entity="leave balance")
+        earned_quota = float(bal.get("earned", 12) if bal is not None else 12)
         monthly_quota = earned_quota / 12.0
 
         req_weights = _leave_month_weights(
@@ -157,21 +168,19 @@ async def create_leave_request(
             working_sunday_dates,
         )
 
-        existing_earned = await db.execute(
-            select(LeaveRequest).where(
-                LeaveRequest.staff_id == effective_staff_id,
-                LeaveRequest.type == "Earned",
-                LeaveRequest.status != "Rejected",
-            )
+        existing_list = await find_all_docs(
+            db,
+            COLL_LEAVE_REQUESTS,
+            {"staff_id": effective_staff_id, "type": "Earned", "status": {"$ne": "Rejected"}},
+            entity="leave requests",
         )
-        existing_list = existing_earned.scalars().all()
         used_by_month: Dict[str, float] = {}
         for r in existing_list:
             w = _leave_month_weights(
-                r.from_date,
-                r.to_date,
-                r.days,
-                r.is_half_day,
+                r.get("from_date", ""),
+                r.get("to_date"),
+                r.get("days"),
+                r.get("is_half_day"),
                 holiday_dates,
                 working_sunday_dates,
             )
@@ -191,151 +200,142 @@ async def create_leave_request(
                 )
 
     req_id = req_in.id or f"leave-{uuid.uuid4().hex[:8]}"
-
-    async def _insert(session: AsyncSession) -> dict:
-        leave_req = LeaveRequest(
-            id=req_id,
-            staff_id=effective_staff_id,
-            staff_name=effective_staff_name,
-            type=req_type,
-            from_date=req_in.from_date,
-            to_date=req_in.to_date,
-            days=req_in.days or 1.0,
-            is_half_day=req_in.is_half_day,
-            half_day_session=req_in.half_day_session,
-            reason=req_in.reason,
-            status=effective_status,
-            applied_on=req_in.applied_on,
-            reviewed_by=req_in.reviewed_by if can_approve else None,
-            review_note=req_in.review_note if can_approve else None,
-            reviewed_on=req_in.reviewed_on if can_approve else None,
-        )
-        session.add(leave_req)
-        await session.commit()
-        await session.refresh(leave_req)
-        return LeaveRequestOut.model_validate(leave_req).model_dump()
-
-    return await run_with_db_retry(db, _insert, entity="leave request")
+    doc = {
+        "id": req_id,
+        "staff_id": effective_staff_id,
+        "staff_name": effective_staff_name,
+        "type": req_type,
+        "from_date": req_in.from_date,
+        "to_date": req_in.to_date,
+        "days": req_in.days or 1.0,
+        "is_half_day": req_in.is_half_day,
+        "half_day_session": req_in.half_day_session,
+        "reason": req_in.reason,
+        "status": effective_status,
+        "applied_on": req_in.applied_on,
+        "reviewed_by": req_in.reviewed_by if can_approve else None,
+        "review_note": req_in.review_note if can_approve else None,
+        "reviewed_on": req_in.reviewed_on if can_approve else None,
+        "created_at": utc_now(),
+    }
+    created = await insert_doc(db, COLL_LEAVE_REQUESTS, doc, entity="leave request")
+    return LeaveRequestOut.model_validate(created).model_dump()
 
 
 @router.put("/requests/{req_id}", response_model=LeaveRequestOut)
 async def update_leave_request(
     req_id: str,
     req_in: LeaveRequestUpdate,
-    db: AsyncSession = Depends(get_db),
-    current_user: Staff = Depends(require_permission("Approve/Reject Leaves"))
+    db: AsyncDatabase = Depends(get_db),
+    current_user: Staff = Depends(require_permission("Approve/Reject Leaves")),
 ):
-    result = await db.execute(select(LeaveRequest).where(LeaveRequest.id == req_id))
-    leave_req = result.scalar_one_or_none()
+    leave_req = await find_one_doc(db, COLL_LEAVE_REQUESTS, {"id": req_id}, entity="leave request")
     if not leave_req:
         raise HTTPException(status_code=404, detail="Leave request not found")
 
-    if leave_req.staff_id == current_user.id and not is_admin_user(current_user):
+    if leave_req.get("staff_id") == current_user.id and not is_admin_user(current_user):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot approve or modify your own leave status")
 
-    prev_status = leave_req.status
+    prev_status = leave_req.get("status")
     updates = req_in.model_dump(exclude_unset=True)
-    for field, val in updates.items():
-        setattr(leave_req, field, val)
+    updated = await update_doc(db, COLL_LEAVE_REQUESTS, {"id": req_id}, updates, entity="leave request")
 
-    att_cleaned = False
-    if prev_status == "Approved" and leave_req.status in ("Rejected", "Pending"):
-        att_cleaned = await _cleanup_leave_attendance(db, leave_req.staff_id, leave_req.from_date, leave_req.to_date)
+    if prev_status == "Approved" and updated and updated.get("status") in ("Rejected", "Pending"):
+        att_cleaned = await _cleanup_leave_attendance(
+            db, updated["staff_id"], updated["from_date"], updated.get("to_date")
+        )
+        if att_cleaned:
+            await invalidate_cache(CACHE_KEY_ATT)
 
-    await commit_with_handling(db, entity="leave request", refresh_obj=leave_req)
-    if att_cleaned:
-        await invalidate_cache(CACHE_KEY_ATT)
-    return leave_req
+    return LeaveRequestOut.model_validate(updated).model_dump()
 
 
 @router.delete("/requests/{req_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_leave_request(
     req_id: str,
-    db: AsyncSession = Depends(get_db),
-    current_user: Staff = Depends(get_current_user)
+    db: AsyncDatabase = Depends(get_db),
+    current_user: Staff = Depends(get_current_user),
 ):
-    result = await db.execute(select(LeaveRequest).where(LeaveRequest.id == req_id))
-    leave_req = result.scalar_one_or_none()
+    leave_req = await find_one_doc(db, COLL_LEAVE_REQUESTS, {"id": req_id}, entity="leave request")
     if not leave_req:
         raise HTTPException(status_code=404, detail="Leave request not found")
 
     can_manage = is_admin_or_manager(current_user) or await check_any_permission(current_user, ("Approve/Reject Leaves",), db)
     if not can_manage:
-        if leave_req.staff_id != current_user.id or leave_req.status != "Pending":
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only your own pending leave requests can be cancelled")
+        if leave_req.get("staff_id") != current_user.id or leave_req.get("status") != "Pending":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only your own pending leave requests can be cancelled",
+            )
 
     att_cleaned = False
-    if leave_req.status == "Approved":
-        att_cleaned = await _cleanup_leave_attendance(db, leave_req.staff_id, leave_req.from_date, leave_req.to_date)
+    if leave_req.get("status") == "Approved":
+        att_cleaned = await _cleanup_leave_attendance(
+            db, leave_req["staff_id"], leave_req["from_date"], leave_req.get("to_date")
+        )
 
-    await db.delete(leave_req)
-    await commit_with_handling(db, entity="leave request", conflict_status=409)
+    await delete_doc(db, COLL_LEAVE_REQUESTS, {"id": req_id}, entity="leave request")
     if att_cleaned:
         await invalidate_cache(CACHE_KEY_ATT)
 
 
 @router.get("/balances", response_model=List[LeaveBalanceOut])
 async def get_leave_balances(
-    db: AsyncSession = Depends(get_db),
-    current_user: Staff = Depends(get_current_user)
+    db: AsyncDatabase = Depends(get_db),
+    current_user: Staff = Depends(get_current_user),
 ):
     can_view_all = is_admin_or_manager(current_user) or await check_any_permission(
         current_user, ("Approve/Reject Leaves", "View Payroll", "Manage Payroll"), db
     )
-    if can_view_all:
-        result = await db.execute(select(LeaveBalance))
-    else:
-        result = await db.execute(select(LeaveBalance).where(LeaveBalance.staff_id == current_user.id))
-    return result.scalars().all()
+    query = {} if can_view_all else {"staff_id": current_user.id}
+    return await find_all_docs(db, COLL_LEAVE_BALANCES, query, entity="leave balances")
 
 
 @router.put("/balances/{staff_id}", response_model=LeaveBalanceOut)
 async def upsert_leave_balance(
     staff_id: str,
     bal_in: LeaveBalanceUpdate,
-    db: AsyncSession = Depends(get_db),
-    _current_user: Staff = Depends(require_permission("Approve/Reject Leaves", "Manage Payroll"))
+    db: AsyncDatabase = Depends(get_db),
+    _current_user: Staff = Depends(require_permission("Approve/Reject Leaves", "Manage Payroll")),
 ):
-    result = await db.execute(select(LeaveBalance).where(LeaveBalance.staff_id == staff_id))
-    bal = result.scalar_one_or_none()
+    bal = await find_one_doc(db, COLL_LEAVE_BALANCES, {"staff_id": staff_id}, entity="leave balance")
     if not bal:
-        bal = LeaveBalance(
-            staff_id=staff_id,
-            casual=max(0, bal_in.casual if bal_in.casual is not None else 0),
-            sick=max(0, bal_in.sick if bal_in.sick is not None else 3),
-            earned=max(0, bal_in.earned if bal_in.earned is not None else 12),
-        )
-        db.add(bal)
-    else:
-        if bal_in.casual is not None:
-            bal.casual = max(0, bal_in.casual)
-        if bal_in.sick is not None:
-            bal.sick = max(0, bal_in.sick)
-        if bal_in.earned is not None:
-            bal.earned = max(0, bal_in.earned)
-    await commit_with_handling(db, entity="leave balance", refresh_obj=bal)
-    return bal
+        doc = {
+            "staff_id": staff_id,
+            "casual": max(0, bal_in.casual if bal_in.casual is not None else 0),
+            "sick": max(0, bal_in.sick if bal_in.sick is not None else 3),
+            "earned": max(0, bal_in.earned if bal_in.earned is not None else 12),
+        }
+        return await insert_doc(db, COLL_LEAVE_BALANCES, doc, pk_field="staff_id", entity="leave balance")
+
+    updates: dict = {}
+    if bal_in.casual is not None:
+        updates["casual"] = max(0, bal_in.casual)
+    if bal_in.sick is not None:
+        updates["sick"] = max(0, bal_in.sick)
+    if bal_in.earned is not None:
+        updates["earned"] = max(0, bal_in.earned)
+    return await update_doc(db, COLL_LEAVE_BALANCES, {"staff_id": staff_id}, updates, entity="leave balance")
 
 
 @router.post("/balances/reset", response_model=List[LeaveBalanceOut])
 async def reset_leave_balances(
-    db: AsyncSession = Depends(get_db),
-    _current_user: Staff = Depends(require_permission("Approve/Reject Leaves", "Manage Payroll"))
+    db: AsyncDatabase = Depends(get_db),
+    _current_user: Staff = Depends(require_permission("Approve/Reject Leaves", "Manage Payroll")),
 ):
-    staff_res = await db.execute(select(Staff.id))
-    staff_ids = {row[0] for row in staff_res.all()}
+    staff_docs = await find_all_docs(db, COLL_STAFF, entity="staff")
+    bal_docs = await find_all_docs(db, COLL_LEAVE_BALANCES, entity="leave balances")
+    all_sids = {s["id"] for s in staff_docs if s.get("id")} | {b["staff_id"] for b in bal_docs if b.get("staff_id")}
 
-    bal_res = await db.execute(select(LeaveBalance))
-    existing = {b.staff_id: b for b in bal_res.scalars().all()}
+    for sid in all_sids:
+        await upsert_doc(
+            db,
+            COLL_LEAVE_BALANCES,
+            {"staff_id": sid},
+            {"staff_id": sid, "casual": 0, "sick": 3, "earned": 12},
+            pk_field="staff_id",
+            pk_value=sid,
+            entity="leave balances",
+        )
 
-    for sid in staff_ids | set(existing.keys()):
-        if sid in existing:
-            existing[sid].casual = 0
-            existing[sid].sick = 3
-            existing[sid].earned = 12
-        else:
-            db.add(LeaveBalance(staff_id=sid, casual=0, sick=3, earned=12))
-
-    await commit_with_handling(db, entity="leave balances")
-    refreshed = await db.execute(select(LeaveBalance))
-    return refreshed.scalars().all()
+    return await find_all_docs(db, COLL_LEAVE_BALANCES, entity="leave balances")

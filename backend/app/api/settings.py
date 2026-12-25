@@ -1,12 +1,11 @@
 from typing import Optional, Literal
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from pymongo.asynchronous.database import AsyncDatabase
 
-from app.database import get_db
-from app.db_utils import run_with_db_retry
-from app.models.setting import SystemSetting
+from app.database import COLL_SETTINGS, get_db
+from app.db_utils import find_one_doc, upsert_doc
+from app.models.setting import setting_doc_to_dict
 from app.models.staff import Staff
 from app.api.deps import require_permission
 from app.cache import get_cache, set_cache, invalidate_cache
@@ -35,37 +34,13 @@ class SystemSettingsUpdate(BaseModel):
 
 
 @router.get("")
-async def get_system_settings(db: AsyncSession = Depends(get_db)):
+async def get_system_settings(db: AsyncDatabase = Depends(get_db)):
     cached = await get_cache(CACHE_KEY_SETTINGS)
     if cached is not None:
         return cached
 
-    result = await db.execute(select(SystemSetting).where(SystemSetting.id == "default"))
-    setting = result.scalar_one_or_none()
-    if not setting:
-        data = SystemSetting(id="default").to_dict()
-        data.update({
-            "dateFormat": "DD-MM-YYYY",
-            "timeFormat": "12h",
-            "overtimeAlerts": True,
-            "overtimeHoursLimit": 40,
-            "autoPunchOut": False,
-            "autoPunchOutHoursLimit": 12,
-            "emailNotifications": True,
-            "slackIntegration": False,
-            "autoConvertLeads": True,
-            "inactivityTimeoutEnabled": True,
-            "inactivityTimeoutMinutes": 15,
-            "officeStartTime": "09:00",
-            "lateBufferMinutes": 15,
-            "enableLatePenalty": True,
-            "latePenaltyAction": "warning",
-            "latePenaltyAmount": 50.0,
-        })
-        await set_cache(CACHE_KEY_SETTINGS, data, expire_seconds=120)
-        return data
-
-    data = setting.to_dict()
+    setting = await find_one_doc(db, COLL_SETTINGS, {"id": "default"}, entity="system settings")
+    data = setting_doc_to_dict(setting)
     await set_cache(CACHE_KEY_SETTINGS, data, expire_seconds=120)
     return data
 
@@ -73,7 +48,7 @@ async def get_system_settings(db: AsyncSession = Depends(get_db)):
 @router.put("")
 async def update_system_settings(
     payload: SystemSettingsUpdate,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncDatabase = Depends(get_db),
     _current_user: Staff = Depends(require_permission("Change System Settings")),
 ):
     field_map = {
@@ -95,22 +70,19 @@ async def update_system_settings(
         "latePenaltyAmount": "late_penalty_amount",
     }
 
-    async def _save(session: AsyncSession) -> dict:
-        result = await session.execute(select(SystemSetting).where(SystemSetting.id == "default"))
-        setting = result.scalar_one_or_none()
-        if not setting:
-            setting = SystemSetting(id="default")
-            session.add(setting)
+    updates = {"id": "default"}
+    for camel_key, snake_key in field_map.items():
+        val = getattr(payload, camel_key)
+        if val is not None:
+            updates[snake_key] = val
 
-        for camel_key, snake_key in field_map.items():
-            val = getattr(payload, camel_key)
-            if val is not None:
-                setattr(setting, snake_key, val)
-
-        await session.commit()
-        await session.refresh(setting)
-        return setting.to_dict()
-
-    saved = await run_with_db_retry(db, _save, entity="system settings")
+    saved_doc = await upsert_doc(
+        db,
+        COLL_SETTINGS,
+        {"id": "default"},
+        updates,
+        pk_value="default",
+        entity="system settings",
+    )
     await invalidate_cache(CACHE_KEY_SETTINGS)
-    return saved
+    return setting_doc_to_dict(saved_doc)

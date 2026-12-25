@@ -1,67 +1,59 @@
 import uuid
 from typing import List
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from pymongo.asynchronous.database import AsyncDatabase
 
-from app.database import get_db
-from app.db_utils import commit_with_handling, run_with_db_retry
-from app.models.field_duty import FieldDuty
+from app.database import COLL_FIELD_DUTIES, get_db
+from app.db_utils import delete_doc, find_all_docs, find_one_doc, insert_doc, update_doc
 from app.models.staff import Staff
 from app.schemas.field_duty import FieldDutyCreate, FieldDutyOut, FieldDutyBase
 from app.api.deps import require_permission
 
 router = APIRouter(prefix="/field-duties", tags=["FieldDuties"])
 
+
 @router.get("", response_model=List[FieldDutyOut])
-async def get_field_duties(db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(FieldDuty))
-    return result.scalars().all()
+async def get_field_duties(db: AsyncDatabase = Depends(get_db)):
+    return await find_all_docs(db, COLL_FIELD_DUTIES, entity="field duties")
+
 
 @router.post("", response_model=FieldDutyOut)
 async def create_field_duty(
     duty: FieldDutyCreate,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncDatabase = Depends(get_db),
     _: Staff = Depends(require_permission("Change System Settings")),
 ):
     duty_id = duty.id or f"fd-{uuid.uuid4().hex[:8]}"
+    doc = {
+        "id": duty_id,
+        "name": duty.name,
+        "auto_logout": duty.auto_logout,
+    }
+    return await insert_doc(db, COLL_FIELD_DUTIES, doc, entity="field duty")
 
-    async def _insert(session: AsyncSession) -> dict:
-        db_duty = FieldDuty(id=duty_id, name=duty.name, auto_logout=duty.auto_logout)
-        session.add(db_duty)
-        await session.commit()
-        await session.refresh(db_duty)
-        return FieldDutyOut.model_validate(db_duty).model_dump()
-
-    return await run_with_db_retry(db, _insert, entity="field duty")
 
 @router.put("/{duty_id}", response_model=FieldDutyOut)
 async def update_field_duty(
     duty_id: str,
     duty: FieldDutyBase,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncDatabase = Depends(get_db),
     _: Staff = Depends(require_permission("Change System Settings")),
 ):
-    result = await db.execute(select(FieldDuty).where(FieldDuty.id == duty_id))
-    db_duty = result.scalar_one_or_none()
+    db_duty = await find_one_doc(db, COLL_FIELD_DUTIES, {"id": duty_id}, entity="field duty")
     if not db_duty:
         raise HTTPException(status_code=404, detail="Not found")
-    
-    db_duty.name = duty.name
+
+    updates: dict = {"name": duty.name}
     if duty.auto_logout is not None:
-        db_duty.auto_logout = duty.auto_logout
-    await commit_with_handling(db, entity="field duty", refresh_obj=db_duty)
-    return db_duty
+        updates["auto_logout"] = duty.auto_logout
+    return await update_doc(db, COLL_FIELD_DUTIES, {"id": duty_id}, updates, entity="field duty")
+
 
 @router.delete("/{duty_id}")
 async def delete_field_duty(
     duty_id: str,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncDatabase = Depends(get_db),
     _: Staff = Depends(require_permission("Change System Settings")),
 ):
-    result = await db.execute(select(FieldDuty).where(FieldDuty.id == duty_id))
-    db_duty = result.scalar_one_or_none()
-    if db_duty:
-        await db.delete(db_duty)
-        await commit_with_handling(db, entity="field duty", conflict_status=409)
+    await delete_doc(db, COLL_FIELD_DUTIES, {"id": duty_id}, entity="field duty")
     return {"status": "ok"}
