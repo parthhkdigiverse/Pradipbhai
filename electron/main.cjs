@@ -255,6 +255,8 @@ ipcMain.on('show-desktop-notification', (_event, data) => {
 
 let systemIdleInterval = null;
 let lockedOrSuspendedAtMs = null;
+let isScreenLocked = false;
+let isSystemSuspended = false;
 
 function getEffectiveSystemIdleSeconds() {
   let osIdleSec = 0;
@@ -264,11 +266,12 @@ function getEffectiveSystemIdleSeconds() {
     osIdleSec = 0;
   }
   if (lockedOrSuspendedAtMs) {
-    const lockIdleSec = Math.max(0, Math.floor((Date.now() - lockedOrSuspendedAtMs) / 1000));
-    if (osIdleSec < 2 && lockIdleSec > 2) {
-      // OS may briefly reset idle timer on wake/resume before real input
-      return Math.max(osIdleSec, lockIdleSec);
+    // Once unlocked and resumed, clear sleep/lock timer as soon as real user input arrives
+    if (!isScreenLocked && !isSystemSuspended && osIdleSec < 2) {
+      lockedOrSuspendedAtMs = null;
+      return osIdleSec;
     }
+    const lockIdleSec = Math.max(0, Math.floor((Date.now() - lockedOrSuspendedAtMs) / 1000));
     return Math.max(osIdleSec, lockIdleSec);
   }
   return osIdleSec;
@@ -280,9 +283,6 @@ function startSystemIdleBroadcaster() {
     if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
       try {
         const idleSec = getEffectiveSystemIdleSeconds();
-        if (lockedOrSuspendedAtMs && (powerMonitor.getSystemIdleTime() || 0) >= 2) {
-          // Keep tracking until unlocked
-        }
         mainWindow.webContents.send('system-idle-update', idleSec);
       } catch (err) {
         // powerMonitor may fail before fully ready or on unsupported desktop environments
@@ -309,21 +309,26 @@ app.whenReady().then(() => {
   createWindow();
 
   powerMonitor.on('lock-screen', () => {
+    isScreenLocked = true;
     if (!lockedOrSuspendedAtMs) lockedOrSuspendedAtMs = Date.now();
   });
   powerMonitor.on('suspend', () => {
+    isSystemSuspended = true;
     if (!lockedOrSuspendedAtMs) lockedOrSuspendedAtMs = Date.now();
   });
   powerMonitor.on('unlock-screen', () => {
+    isScreenLocked = false;
+    isSystemSuspended = false;
     lockedOrSuspendedAtMs = null;
   });
   powerMonitor.on('resume', () => {
+    isSystemSuspended = false;
     try {
-      if ((powerMonitor.getSystemIdleTime() || 0) < 2) {
+      if (!isScreenLocked && (powerMonitor.getSystemIdleTime() || 0) < 2) {
         lockedOrSuspendedAtMs = null;
       }
     } catch {
-      lockedOrSuspendedAtMs = null;
+      if (!isScreenLocked) lockedOrSuspendedAtMs = null;
     }
   });
 

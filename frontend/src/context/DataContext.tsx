@@ -2037,7 +2037,11 @@ export function DataProvider({ children }: { children: ReactNode }) {
   // Daily Progress API
   const addDailyProgress = async (progressData: any) => {
     try {
-      const data = await apiFetch(`${API_BASE_URL}/daily-progress`, { method: 'POST', body: JSON.stringify(progressData) });
+      const payload = {
+        ...progressData,
+        submitted_at: progressData.submitted_at || new Date().toTimeString().slice(0, 5),
+      };
+      const data = await apiFetch(`${API_BASE_URL}/daily-progress`, { method: 'POST', body: JSON.stringify(payload) });
       const norm = normalizeDailyProgress(data);
       setDailyProgressRecords(prev => {
         const next = [norm, ...prev.filter(r => r.id !== norm.id)];

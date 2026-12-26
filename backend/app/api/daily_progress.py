@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import uuid
 from typing import List
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -13,6 +13,7 @@ from app.api.deps import get_current_user, require_permission, check_any_permiss
 
 router = APIRouter(prefix="/daily-progress", tags=["Daily Progress"])
 CACHE_KEY_DP = "cache:daily_progress:all"
+_IST = timezone(timedelta(hours=5, minutes=30))
 
 
 @router.get("", response_model=List[DailyProgressOut])
@@ -41,7 +42,7 @@ async def create_daily_progress(
         "employee_name": progress_in.employee_name if can_verify else current_user.name,
         "role": progress_in.role if can_verify else (current_user.role or "Employee"),
         "date": progress_in.date,
-        "submitted_at": progress_in.submitted_at or datetime.now().strftime("%H:%M"),
+        "submitted_at": progress_in.submitted_at or datetime.now(_IST).strftime("%H:%M"),
         "tasks_done": progress_in.tasks_done or [],
         "tasks_pending": progress_in.tasks_pending or [],
         "hours_logged": progress_in.hours_logged or 0.0,

@@ -10,7 +10,7 @@ import {
 
 export function DailyProgressPage() {
   const toast = useToast();
-  const { dateFormat } = useSettings();
+  const { dateFormat, timeFormat } = useSettings();
   const { dailyProgressRecords: records, updateDailyProgress, currentUserRole, currentUser, hasPermission, jobs, staff, workLogs, leaveRequests } = useData();
   const canVerifyRate = hasPermission(currentUserRole, 'Verify & Rate Reports');
   const isAdminOrManager = currentUserRole === 'Admin' || currentUserRole === 'Manager';
@@ -55,6 +55,22 @@ export function DailyProgressPage() {
     const recName = (rec?.employeeName || rec?.employee_name || "").toLowerCase().trim();
     if (currentUserName && recName && recName === currentUserName) return true;
     return false;
+  };
+
+  const formatSubmittedTime = (rawTime?: string) => {
+    if (!rawTime) return '';
+    const trimmed = String(rawTime).trim();
+    const m = /^(\d{1,2}):(\d{2})/.exec(trimmed);
+    if (!m) return trimmed;
+    const h = parseInt(m[1], 10);
+    const min = m[2];
+    if (isNaN(h) || h < 0 || h > 23) return trimmed;
+    if (timeFormat === '24h') {
+      return `${String(h).padStart(2, '0')}:${min}`;
+    }
+    const suffix = h >= 12 ? 'PM' : 'AM';
+    const h12 = h % 12 || 12;
+    return `${String(h12).padStart(2, '0')}:${min} ${suffix}`;
   };
 
   // Scope reports strictly to current user unless Admin / Manager / Verify & Rate permission
@@ -593,7 +609,7 @@ export function DailyProgressPage() {
                 </div>
                 <div className="flex items-center justify-between text-xs font-bold text-gray-500">
                   <span className="flex items-center gap-1.5"><Clock className="w-3.5 h-3.5" /> {formatDate(record.date, dateFormat)}</span>
-                  <span className="text-[10px] text-gray-400">Submitted {record.submittedAt}</span>
+                  <span className="text-[10px] text-gray-400">Submitted {formatSubmittedTime(record.submittedAt)}</span>
                 </div>
               </div>
 

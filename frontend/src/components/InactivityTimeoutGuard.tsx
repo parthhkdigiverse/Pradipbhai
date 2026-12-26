@@ -369,9 +369,10 @@ export function InactivityTimeoutGuard() {
 
   const resolveSystemIdleSeconds = useCallback(async (): Promise<{ idleSec: number | null; electronAPI: any }> => {
     const electronAPI = (window as any).electronAPI;
-    let idleSec = latestSystemIdleSecRef.current;
+    let idleSec: number | null = null;
 
     if (electronAPI && typeof electronAPI.getSystemIdleTime === 'function') {
+      idleSec = latestSystemIdleSecRef.current;
       try {
         const queried = await electronAPI.getSystemIdleTime();
         if (typeof queried === 'number' && !Number.isNaN(queried) && queried >= 0) {
@@ -384,6 +385,8 @@ export function InactivityTimeoutGuard() {
         ? Math.max(0, Math.floor((Date.now() - systemIdleStartRef.current) / 1000))
         : 0;
       latestSystemIdleSecRef.current = idleSec;
+    } else {
+      latestSystemIdleSecRef.current = null;
     }
 
     return { idleSec, electronAPI };
@@ -422,17 +425,29 @@ export function InactivityTimeoutGuard() {
         return;
       }
       const { idleSec } = await resolveSystemIdleSeconds();
-      const resolvedIdleSec = (typeof idleSec === 'number' && idleSec >= 0)
-        ? Math.floor(idleSec)
-        : Math.max(0, Math.floor((Date.now() - lastActiveRef.current) / 1000));
+      // Only send non-zero idle_sec when true OS-wide idle detection (Electron or IdleDetector) is active.
+      // Without OS-wide tracking, a user working in CorelDraw/other apps would look idle inside the browser tab.
+      const resolvedIdleSec = (typeof idleSec === 'number' && idleSec >= 0) ? Math.floor(idleSec) : 0;
       await reportActivityHeartbeat(resolvedIdleSec);
+    };
+
+    const onVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void sendHeartbeat();
+      }
     };
 
     void sendHeartbeat();
     const hbInterval = setInterval(() => {
       void sendHeartbeat();
-    }, 30000);
-    return () => clearInterval(hbInterval);
+    }, 20000);
+    document.addEventListener('visibilitychange', onVisibilityOrFocus);
+    window.addEventListener('focus', onVisibilityOrFocus);
+    return () => {
+      clearInterval(hbInterval);
+      document.removeEventListener('visibilitychange', onVisibilityOrFocus);
+      window.removeEventListener('focus', onVisibilityOrFocus);
+    };
   }, [inactivityTimeoutEnabled, isAdmin, isPunchedIn, activeJobTracker, isFieldDutyActive, reportActivityHeartbeat, resolveSystemIdleSeconds]);
 
   // Periodic check loop for idle inactivity (Admins are completely exempt, and only active when user is punched in)
@@ -456,8 +471,18 @@ export function InactivityTimeoutGuard() {
 
       const { idleSec, electronAPI } = await resolveSystemIdleSeconds();
 
+      // Without OS-wide idle detection, do not trigger auto-punch-out from app-only inactivity
+      if (typeof idleSec !== 'number' || idleSec < 0) {
+        if (warningActiveRef.current) {
+          warningActiveRef.current = false;
+          setShowWarning(false);
+          setSecondsRemaining(WARNING_COUNTDOWN_SECONDS);
+        }
+        return;
+      }
+
       // If user had system keyboard or mouse activity within last 2 seconds
-      if (typeof idleSec === 'number' && idleSec < 2) {
+      if (idleSec < 2) {
         lastActiveRef.current = Date.now();
         if (warningActiveRef.current) {
           warningActiveRef.current = false;
@@ -469,12 +494,8 @@ export function InactivityTimeoutGuard() {
         }
       }
 
-      // Calculate elapsed idle time:
-      // In Electron: idleSec is the EXACT seconds since the user's last keyboard/mouse action on the OS.
-      // In Web browser: fallback to Date.now() - lastActiveRef.current (DOM events).
-      const elapsedMs = (typeof idleSec === 'number' && idleSec >= 0)
-        ? (idleSec * 1000)
-        : (Date.now() - lastActiveRef.current);
+      // OS-wide idle duration (Electron powerMonitor or granted browser IdleDetector)
+      const elapsedMs = idleSec * 1000;
 
       const timeoutMs = inactivityTimeoutMinutes * 60 * 1000;
 
