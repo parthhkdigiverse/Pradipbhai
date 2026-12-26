@@ -1,11 +1,12 @@
 import { useState, useMemo, useEffect, useRef } from 'react';
-import { Search, Calculator, IndianRupee, FileText, X, CheckCircle, Calendar, RefreshCw } from 'lucide-react';
+import { Search, Calculator, IndianRupee, FileText, FileCheck, X, CheckCircle, Calendar, RefreshCw } from 'lucide-react';
 import { useData } from '../context/DataContext';
 import { useSettings } from '../context/SettingsContext';
 import { useToast } from '../context/ToastContext';
 import { formatDate } from '../utils/dateFormatter';
 import { numberToWords } from '../utils/numberToWords';
 import { SearchableSelect } from './SearchableSelect';
+import { SalaryCertificateModal } from './SalaryCertificateModal';
 import {
   getFYStartYear,
   getFYBounds,
@@ -37,6 +38,7 @@ export function PayrollPage() {
   const [searchTerm, setSearchTerm] = useState('');
   const [filterStatus, setFilterStatus] = useState('All');
   const [selectedPayslip, setSelectedPayslip] = useState<any>(null);
+  const [certificateStaff, setCertificateStaff] = useState<any>(null);
 
   // Deduction Breakdown & Note Modal State
   const [deductionModalData, setDeductionModalData] = useState<{
@@ -899,6 +901,16 @@ export function PayrollPage() {
             </div>
           )}
           
+          {staff.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setCertificateStaff(displayedPayroll[0] || staff[0])}
+              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-sm font-bold shadow-md shadow-indigo-600/20 hover:shadow-lg hover:shadow-indigo-600/25 transition-all hover:-translate-y-0.5 flex items-center gap-2 cursor-pointer"
+            >
+              <FileCheck className="w-4 h-4" />
+              Salary Certificate
+            </button>
+          )}
           {canManagePayroll && (
             <button 
               onClick={markAllPaid}
@@ -1294,13 +1306,20 @@ export function PayrollPage() {
                       )}
                     </td>
                     <td className="py-4 px-6 text-center">
-                      <div className="flex items-center justify-center">
+                      <div className="flex items-center justify-center gap-1.5">
                         <button 
                           onClick={() => setSelectedPayslip(emp)}
-                          className="w-8 h-8 rounded-lg bg-gray-50 text-gray-500 flex items-center justify-center hover:bg-gray-200 hover:text-gray-800 transition-colors opacity-80 group-hover:opacity-100"
+                          className="w-8 h-8 rounded-lg bg-gray-50 text-gray-500 flex items-center justify-center hover:bg-gray-200 hover:text-gray-800 transition-colors opacity-80 group-hover:opacity-100 cursor-pointer"
                           title={filterMode === 'yearly' ? 'View Annual Statement' : 'View Payslip'}
                         >
                           <FileText className="w-4 h-4" />
+                        </button>
+                        <button
+                          onClick={() => setCertificateStaff(emp)}
+                          className="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center hover:bg-indigo-100 hover:text-indigo-800 transition-colors opacity-80 group-hover:opacity-100 cursor-pointer"
+                          title="Generate Salary Certificate"
+                        >
+                          <FileCheck className="w-4 h-4" />
                         </button>
                       </div>
                     </td>
@@ -1629,9 +1648,16 @@ export function PayrollPage() {
               )}
             </div>
 
-            <div className="p-4 sm:p-6 border-t border-gray-200/50 bg-gray-50/50 flex justify-end gap-3 flex-shrink-0">
+            <div className="p-4 sm:p-6 border-t border-gray-200/50 bg-gray-50/50 flex flex-wrap justify-end gap-3 flex-shrink-0">
               <button onClick={() => setSelectedPayslip(null)} className="px-5 py-2.5 text-sm font-bold text-gray-600 hover:text-gray-800 hover:bg-gray-200 rounded-xl transition-all">
                 Close
+              </button>
+              <button
+                type="button"
+                onClick={() => setCertificateStaff(selectedPayslip)}
+                className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-sm font-bold shadow-lg shadow-indigo-600/20 hover:shadow-xl hover:shadow-indigo-600/30 transition-all hover:-translate-y-0.5 flex items-center gap-2 cursor-pointer"
+              >
+                <FileCheck className="w-4 h-4" /> Salary Certificate
               </button>
               <button
                 type="button"
@@ -2216,6 +2242,16 @@ export function PayrollPage() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Salary Certificate Modal */}
+      {certificateStaff && (
+        <SalaryCertificateModal
+          staffMember={certificateStaff}
+          staffList={staff}
+          calculateStaffMonth={calculateStaffMonth}
+          onClose={() => setCertificateStaff(null)}
+        />
       )}
 
     </div>
