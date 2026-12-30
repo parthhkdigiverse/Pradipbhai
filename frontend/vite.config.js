@@ -38,11 +38,13 @@ export default defineConfig({
   server: {
     port: FRONTEND_PORT,
     host: true,
+    allowedHosts: true,
     proxy: apiProxy
   },
   preview: {
     port: FRONTEND_PORT,
     host: true,
+    allowedHosts: true,
     proxy: apiProxy
   }
 })

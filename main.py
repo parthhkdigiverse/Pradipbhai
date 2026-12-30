@@ -49,10 +49,7 @@ def main():
     print("🚀 STARTING ALPHA CREATIVE CRM/ERP (FULL-STACK MONOREPO)")
     print("=" * 65)
     print(f"🔹 Backend Port:  {BACKEND_PORT}")
-    if use_dev_server:
-        print(f"🔹 Frontend Mode: Vite Dev Server (port {FRONTEND_PORT})")
-    else:
-        print("🔹 Frontend Mode: Production Build (frontend/dist via npm run build)")
+    print(f"🔹 Frontend Port: {FRONTEND_PORT} ({'Vite Dev' if use_dev_server else 'Built Dist Preview'})")
     print(f"🔹 Workspace:     {ROOT_DIR}")
     print("=" * 65)
 
@@ -80,7 +77,7 @@ def main():
             print(f"❌ Frontend build failed with exit code {build_result.returncode}.")
             sys.exit(build_result.returncode)
 
-    # 2. Start FastAPI Backend Process (also serves frontend/dist in production/build mode)
+    # 2. Start FastAPI Backend Process
     backend_dir = ROOT_DIR / "backend"
     print("\n📦 Launching FastAPI Backend...")
 
@@ -91,24 +88,22 @@ def main():
     )
     processes.append(backend_proc)
 
-    frontend_proc = None
-    if use_dev_server:
-        time.sleep(1)
-        print("🎨 Launching Vite React Frontend (dev mode)...\n")
-        frontend_proc = subprocess.Popen(
-            [npm_cmd, "run", "dev"],
-            cwd=frontend_dir,
-            env=os.environ.copy()
-        )
-        processes.append(frontend_proc)
+    time.sleep(1)
+
+    # 3. Start Vite Frontend Process (preview built dist by default, or dev server with --dev)
+    frontend_script = "dev" if use_dev_server else "preview"
+    print(f"🎨 Launching Vite React Frontend ({frontend_script} on port {FRONTEND_PORT})...\n")
+    frontend_proc = subprocess.Popen(
+        [npm_cmd, "run", frontend_script],
+        cwd=frontend_dir,
+        env=os.environ.copy()
+    )
+    processes.append(frontend_proc)
 
     print("-" * 65)
-    if use_dev_server:
-        print(f"✅ Backend API running at: http://localhost:{BACKEND_PORT}")
-        print(f"✅ Frontend Dev running at: http://localhost:{FRONTEND_PORT}")
-    else:
-        print(f"✅ App & API (built frontend/dist) running at: http://localhost:{BACKEND_PORT}")
-    print("👉 Press Ctrl+C at any time to stop.")
+    print(f"✅ Backend API running at: http://localhost:{BACKEND_PORT}")
+    print(f"✅ Frontend Web ({'dev' if use_dev_server else 'built dist'}) running at: http://localhost:{FRONTEND_PORT}")
+    print("👉 Press Ctrl+C at any time to stop both servers.")
     print("-" * 65 + "\n")
 
     # Monitor running processes
@@ -120,7 +115,7 @@ def main():
                 print(f"⚠️ [Backend Alert] FastAPI backend process exited unexpectedly with code {code}.")
                 signal_handler(None, None)
                 break
-            if frontend_proc is not None and frontend_proc.poll() is not None:
+            if frontend_proc.poll() is not None:
                 code = frontend_proc.poll()
                 print(f"⚠️ [Frontend Alert] Vite frontend process exited unexpectedly with code {code}.")
                 signal_handler(None, None)
