@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from pymongo.asynchronous.database import AsyncDatabase
 
 from app.cache import get_cache, get_redis_client, invalidate_cache, set_cache
-from app.database import COLL_ATTENDANCE, COLL_JOBS, COLL_SETTINGS, COLL_STAFF, COLL_WORKLOGS
+from app.database import COLL_ATTENDANCE, COLL_FIELD_DUTIES, COLL_JOBS, COLL_SETTINGS, COLL_STAFF, COLL_WORKLOGS
 from app.db_utils import find_all_docs, find_one_doc, insert_doc, update_doc, utc_now
 from app.sync_state import bump_sync_version
 
@@ -63,11 +63,44 @@ def _read_file_presence(staff_id: str) -> Tuple[Optional[float], bool]:
     return None, False
 
 
-def _is_field_duty_job_id(job_id: Optional[str]) -> bool:
+_OUTDOOR_KEYWORDS = (
+    "courier",
+    "pickup",
+    "pick-up",
+    "drop-off",
+    "dropoff",
+    "outdoor",
+    "visit",
+    "delivery",
+    "field duty",
+    "out-of-office",
+    "site",
+    "bank",
+)
+_DESK_KEYWORDS = ("research", "lead", "analysis", "design", "admin", "office")
+_BUILTIN_ACTIVITY_TITLES = {
+    "in-office-research": "🔍 Research",
+    "activity-courier-drop": "📦 Courier Drop-off",
+    "activity-courier-collect": "📦 Courier Collection / Pickup",
+    "activity-outdoor-visit": "🚗 Client Visit / Outdoor Duty",
+    "manager-shift": "Management & Supervision",
+}
+
+
+def _is_outdoor_field_duty(job_id: Optional[str], field_duties_map: Dict[str, dict]) -> bool:
+    """Only genuine out-of-office / courier duties are exempt from same-day PC idle checks."""
     if not job_id:
         return False
     jid = str(job_id).strip()
-    return jid.startswith("activity-") or jid.startswith("fd-")
+    if jid in ("activity-courier-drop", "activity-courier-collect", "activity-outdoor-visit"):
+        return True
+    duty = field_duties_map.get(jid)
+    if not duty:
+        return False
+    name = str(duty.get("name") or "").strip().lower()
+    if not name or any(kw in name for kw in _DESK_KEYWORDS):
+        return False
+    return any(kw in name for kw in _OUTDOOR_KEYWORDS)
 
 
 def _parse_hhmm_minutes(hhmm: Optional[str]) -> Optional[int]:
@@ -284,6 +317,11 @@ async def _run_sync_server_inactivity_punch_outs(
     if not staff_map:
         return 0
 
+    all_field_duties = await find_all_docs(db, COLL_FIELD_DUTIES, entity="field duties")
+    field_duties_map: Dict[str, dict] = {
+        str(fd["id"]): fd for fd in all_field_duties if isinstance(fd, dict) and fd.get("id")
+    }
+
     records = await find_all_docs(
         db,
         COLL_ATTENDANCE,
@@ -311,8 +349,14 @@ async def _run_sync_server_inactivity_punch_outs(
         if not emp:
             continue
 
-        # Exempt active Field / Courier Duty sessions (users are away from their PC intentionally)
-        if any(_is_field_duty_job_id(punches[idx].get("jobId")) for idx in open_indices):
+        att_date = att.get("date") or today_str
+        is_stale_past_day = att_date < today_str
+
+        # Exempt same-day outdoor/courier duties (users are away from their PC intentionally).
+        # Desk duties (e.g. Research & Analysis, Lead Handling) and past-day stale punches must still sweep.
+        if not is_stale_past_day and any(
+            _is_outdoor_field_duty(punches[idx].get("jobId"), field_duties_map) for idx in open_indices
+        ):
             continue
 
         emp_id = emp["id"]
@@ -320,7 +364,6 @@ async def _run_sync_server_inactivity_punch_outs(
         is_ws_online = any(manager.active_connections.get(a) for a in aliases)
         tracked_ts = await get_effective_last_active(emp_id)
 
-        att_date = att.get("date") or today_str
         first_open_in = punches[open_indices[0]].get("in") or att.get("check_in")
         latest_open_in = punches[open_indices[-1]].get("in") or first_open_in
         punch_in_ts = _parse_ist_timestamp(att_date, first_open_in, now_ts)
@@ -336,8 +379,6 @@ async def _run_sync_server_inactivity_punch_outs(
                     latest_punch_event_ts = max(latest_punch_event_ts, job_started_sec)
             except (TypeError, ValueError):
                 pass
-
-        is_stale_past_day = att_date < today_str
 
         # Never carry over an older closed session's idle timestamp onto a newer punch-in
         if not is_stale_past_day and tracked_ts is not None and tracked_ts < latest_punch_event_ts:
@@ -419,8 +460,10 @@ async def _run_sync_server_inactivity_punch_outs(
             elapsed_sec = max(0, int(end_ts - start_ts))
 
             job_title = "General Work"
-            if job_id == "manager-shift":
-                job_title = "Management & Supervision"
+            if job_id in _BUILTIN_ACTIVITY_TITLES:
+                job_title = _BUILTIN_ACTIVITY_TITLES[job_id]
+            elif job_id in field_duties_map:
+                job_title = str(field_duties_map[job_id].get("name") or "Field Duty")
             else:
                 job_obj = await find_one_doc(db, COLL_JOBS, {"id": job_id}, entity="job")
                 if job_obj:
@@ -438,6 +481,8 @@ async def _run_sync_server_inactivity_punch_outs(
                             entity="job",
                         )
                         jobs_updated = True
+                elif job_id.startswith("activity-") or job_id.startswith("fd-"):
+                    job_title = "Field Duty"
 
             if elapsed_sec > 0 or job_id != "manager-shift":
                 work_log_doc = {

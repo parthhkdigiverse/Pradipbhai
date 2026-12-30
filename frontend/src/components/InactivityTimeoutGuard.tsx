@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { AlertTriangle, Clock, RefreshCw, MonitorCheck } from 'lucide-react';
 import { useSettings } from '../context/SettingsContext';
 import { useData } from '../context/DataContext';
+import { isOutdoorFieldDuty } from '../utils/researchActivity';
 import type { BrowserIdlePermissionState } from '../utils/systemIdle';
 import {
   getBrowserIdlePermissionState,
@@ -35,7 +36,7 @@ export function InactivityTimeoutGuard() {
   const role = (currentUserRole || localStorage.getItem('userRole') || '').trim().toLowerCase();
   const isAdmin = role === 'admin';
 
-  const isFieldDutyActive = isPunchedIn && (activeJobTracker?.jobId?.startsWith('activity-') || activeJobTracker?.jobId?.startsWith('fd-'));
+  const isFieldDutyActive = isPunchedIn && isOutdoorFieldDuty(activeJobTracker?.jobId, fieldDuties);
 
   const handleAutoPunchOut = useCallback(async (useCurrentTime: boolean = false) => {
     if (isAutoPunchingOutRef.current) return;

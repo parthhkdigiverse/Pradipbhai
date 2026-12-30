@@ -40,3 +40,35 @@ export function isResearchTaskEntry(taskText: string): boolean {
   const lower = String(taskText || '').trim().toLowerCase();
   return lower.startsWith('🔍 research') || lower.startsWith('research:');
 }
+
+const OUTDOOR_KEYWORDS = [
+  'courier',
+  'pickup',
+  'pick-up',
+  'drop-off',
+  'dropoff',
+  'outdoor',
+  'visit',
+  'delivery',
+  'field duty',
+  'out-of-office',
+  'site',
+  'bank',
+];
+const DESK_KEYWORDS = ['research', 'lead', 'analysis', 'design', 'admin', 'office'];
+
+export function isOutdoorFieldDuty(jobId?: string | null, fieldDuties?: any[]): boolean {
+  if (!jobId) return false;
+  if (
+    jobId === 'activity-courier-drop' ||
+    jobId === 'activity-courier-collect' ||
+    jobId === 'activity-outdoor-visit'
+  ) {
+    return true;
+  }
+  const duty = (fieldDuties || []).find((d: any) => d.id === jobId);
+  if (!duty) return false;
+  const name = String(duty.name || '').trim().toLowerCase();
+  if (!name || DESK_KEYWORDS.some((kw) => name.includes(kw))) return false;
+  return OUTDOOR_KEYWORDS.some((kw) => name.includes(kw));
+}

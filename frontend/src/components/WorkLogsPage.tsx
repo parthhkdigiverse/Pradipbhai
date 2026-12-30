@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
-import { useData } from '../context/DataContext';
+import { useData, isPrintingJob } from '../context/DataContext';
 import { useSettings } from '../context/SettingsContext';
 import { Calendar, Clock, Briefcase, User, Filter, X, RefreshCw, ChevronRight } from 'lucide-react';
 import { Pagination } from './Pagination';
@@ -153,11 +153,14 @@ export function WorkLogsPage() {
       if (jobId) seenJobIds.add(jobId);
     });
 
-    // 3. Any In-Progress jobs with startedAt not already covered by an open punch
+    // 3. Any In-Progress today's desk/design jobs with startedAt not already covered by an open punch
+    // Skip Printing vendor jobs (they remain In Progress for days without a live PC punch session)
     (jobs || []).forEach((j: any) => {
       if (j.status !== 'Progress' && j.status !== 'In Progress') return;
+      if (isPrintingJob(j)) return;
       if (!j.startedAt || seenJobIds.has(j.id)) return;
       const sId = j.teamId || j.assignedStaffId || j.assigned_staff_id;
+      if (!sId && !j.assignedTo && !j.assigned_to) return;
       if (sId && seenStaffIds.has(sId)) return;
       if (!canViewAllLogs) {
         const jNameCheck = (j.assignedTo || j.assigned_to || '').trim().toLowerCase();
@@ -167,6 +170,8 @@ export function WorkLogsPage() {
 
       const startMs = parseJobStartTimeMs(j.startedAt);
       if (!startMs) return;
+      const startDateStr = localDateStr(startMs);
+      if (startDateStr !== todayStr) return;
       const staffObj = sId ? staff.find((s: any) => s.id === sId) : null;
       const sName = staffObj?.name || j.assignedTo || j.assigned_to || 'Staff Member';
 
@@ -177,7 +182,7 @@ export function WorkLogsPage() {
         staff_name: sName,
         jobId: j.id,
         jobTitle: j.title || 'Job',
-        date: localDateStr(startMs),
+        date: startDateStr,
         startTime: startMs,
         endTime: null,
         isLive: true,
