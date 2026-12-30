@@ -401,28 +401,42 @@ export function WorkLogsPage() {
         </div>
         
         {canViewAllLogs && (
-          <div className="relative">
-            <User className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+          <div className="relative min-w-0 w-full sm:w-auto sm:max-w-[220px]">
+            <User className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
             <select 
               value={userFilter} 
               onChange={e => setUserFilter(e.target.value)}
-              className="pl-9 pr-8 py-2 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary/50 bg-white shadow-sm appearance-none"
+              className="w-full pl-9 pr-8 py-2 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary/50 bg-white shadow-sm appearance-none truncate"
             >
               <option value="">All Users</option>
-              {uniqueUsers.map((u: any) => <option key={u} value={u}>{u}</option>)}
+              {uniqueUsers.map((u: any) => {
+                const label = String(u);
+                return (
+                  <option key={u} value={u}>
+                    {label.length > 40 ? `${label.slice(0, 37)}...` : label}
+                  </option>
+                );
+              })}
             </select>
           </div>
         )}
 
-        <div className="relative">
-          <Briefcase className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+        <div className="relative min-w-0 w-full sm:w-auto sm:max-w-[260px]">
+          <Briefcase className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
           <select 
             value={jobFilter} 
             onChange={e => setJobFilter(e.target.value)}
-            className="pl-9 pr-8 py-2 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary/50 bg-white shadow-sm appearance-none"
+            className="w-full pl-9 pr-8 py-2 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary/50 bg-white shadow-sm appearance-none truncate"
           >
             <option value="">All Jobs</option>
-            {uniqueJobs.map((j: any) => <option key={j} value={j}>{j}</option>)}
+            {uniqueJobs.map((j: any) => {
+              const label = String(j);
+              return (
+                <option key={j} value={j}>
+                  {label.length > 48 ? `${label.slice(0, 45)}...` : label}
+                </option>
+              );
+            })}
           </select>
         </div>
 
