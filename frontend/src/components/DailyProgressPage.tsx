@@ -3,6 +3,7 @@ import { useData } from "../context/DataContext";
 import { useSettings } from "../context/SettingsContext";
 import { useToast } from "../context/ToastContext";
 import { formatDate } from "../utils/dateFormatter";
+import { isResearchTaskEntry } from "../utils/researchActivity";
 import { 
   Search, Filter, CheckCircle2, Clock, X, Star, AlertCircle, MessageSquare, Activity, 
   Award, BarChart3, ChevronRight, Calendar, ShieldCheck, FileCheck, UserCheck
@@ -106,6 +107,9 @@ export function DailyProgressPage() {
   // Render task text & lookup job due date if available
   const renderTaskInfo = (task: any) => {
     const text = typeof task === 'string' ? task : (task?.description || task?.title || String(task || ''));
+    if (isResearchTaskEntry(text)) {
+      return { text, dueDate: 'Research' };
+    }
     const cleanText = cleanTaskTitle(text);
 
     const matchedJob = (jobs || []).find((j: any) => 
@@ -134,6 +138,11 @@ export function DailyProgressPage() {
       const text = typeof task === 'string' ? task : (task?.description || task?.title || String(task || ''));
       if (!text || seen.has(text.toLowerCase())) return;
       seen.add(text.toLowerCase());
+
+      if (isResearchTaskEntry(text)) {
+        doneTasks.push(task);
+        return;
+      }
 
       const cleanText = cleanTaskTitle(text);
       const matchedJob = (jobs || []).find((j: any) => 

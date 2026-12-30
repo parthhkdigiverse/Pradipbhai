@@ -5,6 +5,7 @@ import { Calendar, Clock, Briefcase, User, Filter, X, RefreshCw, ChevronRight } 
 import { Pagination } from './Pagination';
 import { localDateStr } from '../utils/dateUtils';
 import { formatDate, parseJobStartTimeMs } from '../utils/dateFormatter';
+import { resolveActivityTitle } from '../utils/researchActivity';
 
 function parseTimeOnDateMs(dateStr: string, timeStr?: string): number {
   if (!dateStr || !timeStr) return Date.now();
@@ -82,15 +83,7 @@ export function WorkLogsPage() {
     const job = jobs.find((j: any) => j.id === jobId);
     if (job) return job.title || 'Job';
 
-    const duty = (fieldDuties || []).find((d: any) => d.id === jobId);
-    if (duty) return duty.name;
-
-    if (jobId === 'activity-courier-drop') return '📦 Courier Drop-off';
-    if (jobId === 'activity-courier-collect') return '📦 Courier Collection / Pickup';
-    if (jobId === 'activity-outdoor-visit') return '🚗 Client Visit / Outdoor Duty';
-    if (jobId === 'manager-shift') return 'Management & Supervision';
-    if (jobId.startsWith('activity-') || jobId.startsWith('fd-')) return 'Field Duty';
-    return 'General Task';
+    return resolveActivityTitle(jobId, fieldDuties, fallbackRole);
   };
 
   // Build live active sessions from current user tracker, open attendance punches, and In-Progress jobs

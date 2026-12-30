@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { useSettings } from './SettingsContext';
 import { localDateStr, compareJobsByCreatedAsc, compareInvoicesByCreatedAsc } from '../utils/dateUtils';
 import { parseJobStartTimeMs } from '../utils/dateFormatter';
+import { RESEARCH_ACTIVITY_ID, RESEARCH_ACTIVITY_TITLE } from '../utils/researchActivity';
 
 const API_BASE_URL = '/api';
 
@@ -1634,7 +1635,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
         // Auto-restore activeJobTracker if null but there is an active punch with an explicit in-progress jobId (only for non-managers)
         if (!activeJobTrackerState && activePunch.jobId && currentUserRole !== 'Manager') {
-          const isActivity = activePunch.jobId.startsWith('activity-') || activePunch.jobId.startsWith('fd-') || activePunch.jobId === 'manager-shift';
+          const isActivity = activePunch.jobId === RESEARCH_ACTIVITY_ID || activePunch.jobId.startsWith('activity-') || activePunch.jobId.startsWith('fd-') || activePunch.jobId === 'manager-shift';
           const targetJob = jobs.find(j => j.id === activePunch.jobId);
           const isTargetInProgress = targetJob && (targetJob.status === 'Progress' || targetJob.status === 'In Progress');
           if (isActivity || isTargetInProgress) {
@@ -2908,6 +2909,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
         if (job) {
           finalJobTitle = job.title;
           await updateJob(finalJobId, { trackedTime: (job.trackedTime || 0) + sessionDuration, status: 'Pending', startedAt: null });
+        } else if (finalJobId === RESEARCH_ACTIVITY_ID) {
+          finalJobTitle = RESEARCH_ACTIVITY_TITLE;
         } else if (finalJobId.startsWith('activity-') || finalJobId.startsWith('fd-')) {
           const duty = (fieldDuties || []).find(d => d.id === finalJobId);
           if (duty) finalJobTitle = duty.name;

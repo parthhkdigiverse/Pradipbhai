@@ -8,6 +8,14 @@ import { formatDate } from '../utils/dateFormatter';
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { localDateStr } from '../utils/dateUtils';
+import { ResearchNotesModal } from './ResearchNotesModal';
+import {
+  RESEARCH_ACTIVITY_ID,
+  RESEARCH_ACTIVITY_TITLE,
+  formatResearchDailyTask,
+  isResearchActivity,
+  resolveActivityTitle,
+} from '../utils/researchActivity';
 
 export function Header({
   setCurrentPage,
@@ -40,6 +48,8 @@ export function Header({
   const [punchError, setPunchError] = useState<string | null>(null);
   const [showManagerPinModal, setShowManagerPinModal] = useState<boolean>(false);
   const [isPunchingOut, setIsPunchingOut] = useState<boolean>(false);
+  const [switchResearchNote, setSwitchResearchNote] = useState<string>('');
+  const [showResearchPunchOutModal, setShowResearchPunchOutModal] = useState<boolean>(false);
   const [lateWarningAlert, setLateWarningAlert] = useState<{ note: string; lateMins: number; penalty: number; action: string } | null>(null);
 
   useEffect(() => {
@@ -384,8 +394,54 @@ export function Header({
   }, [isManager, isPunchedIn, punchInTime]);
 
   const isPunchedInOrActive = isPunchedIn || Boolean(activeJobTracker);
+  const isTrackingResearch = Boolean(
+    activeJobTracker && isResearchActivity(activeJobTracker.jobId, fieldDuties)
+  );
 
-  const handlePunchOut = async () => {
+  const syncTaskToDailyProgress = async (
+    staffName: string,
+    roleName: string,
+    dateStr: string,
+    taskEntry: string,
+    durationSec: number
+  ) => {
+    try {
+      const addedHours = durationSec > 0 ? (Number((durationSec / 3600).toFixed(1)) || 0.1) : 0;
+      const existingProg = (dailyProgressRecords || []).find(
+        (p: any) =>
+          (p.employeeName || p.employee_name)?.toLowerCase() === staffName.toLowerCase() &&
+          p.date === dateStr
+      );
+      if (existingProg) {
+        const currentTasksDone = Array.isArray(existingProg.tasksDone || existingProg.tasks_done)
+          ? existingProg.tasksDone || existingProg.tasks_done
+          : [];
+        const updatedTasksDone = Array.from(new Set([...currentTasksDone, taskEntry]));
+        const updatedHours = Number(
+          ((existingProg.hoursLogged || existingProg.hours_logged || 0) + addedHours).toFixed(1)
+        );
+        await updateDailyProgress(existingProg.id, {
+          tasks_done: updatedTasksDone,
+          hours_logged: updatedHours,
+        });
+      } else {
+        await addDailyProgress({
+          employee_name: staffName,
+          role: roleName,
+          date: dateStr,
+          tasks_done: [taskEntry],
+          tasks_pending: [],
+          hours_logged: addedHours,
+          verification_status: 'Pending',
+          rating: 0,
+        });
+      }
+    } catch (err) {
+      console.error('Failed to auto-sync daily progress:', err);
+    }
+  };
+
+  const handlePunchOut = async (researchNote?: string) => {
     if (!isPunchedInOrActive || isPunchingOutRef.current) return;
     isPunchingOutRef.current = true;
     setIsPunchingOut(true);
@@ -394,7 +450,11 @@ export function Header({
       const endTime = Date.now();
       const sessionStartTime = activeJobTracker?.startTime || punchInTime || endTime;
       const sessionDuration = Math.max(0, Math.floor((endTime - sessionStartTime) / 1000));
-      
+      const trimmedResearchNote = String(researchNote || '').trim();
+      const endedResearch = Boolean(
+        activeJobTracker && isResearchActivity(activeJobTracker.jobId, fieldDuties)
+      );
+
       let finalJobId = 'N/A';
       let finalJobTitle = 'N/A';
 
@@ -404,10 +464,8 @@ export function Header({
         if (job) {
           finalJobTitle = job.title;
           await updateJob(finalJobId, { trackedTime: (job.trackedTime || 0) + sessionDuration, status: 'Pending', startedAt: null });
-        } else if (finalJobId.startsWith('activity-') || finalJobId.startsWith('fd-')) {
-          const duty = (fieldDuties || []).find(d => d.id === finalJobId);
-          if (duty) finalJobTitle = duty.name;
-          else finalJobTitle = 'Field Duty';
+        } else if (finalJobId === RESEARCH_ACTIVITY_ID || finalJobId.startsWith('activity-') || finalJobId.startsWith('fd-')) {
+          finalJobTitle = resolveActivityTitle(finalJobId, fieldDuties);
         } else {
           finalJobTitle = 'General Work';
         }
@@ -426,7 +484,7 @@ export function Header({
       const checkOutStr = new Date(endTime).toTimeString().slice(0, 5);
       const checkInStr = punchInTime ? new Date(punchInTime).toTimeString().slice(0, 5) : checkOutStr;
 
-      if (sessionDuration > 0 && finalJobId !== 'N/A') {
+      if ((sessionDuration > 0 || (endedResearch && trimmedResearchNote)) && finalJobId !== 'N/A') {
         await addWorkLog({
           staff_id: loggedStaffId,
           staff_name: loggedStaffName,
@@ -436,7 +494,8 @@ export function Header({
           start_time: sessionStartTime,
           end_time: endTime,
           duration: sessionDuration,
-          hours: sessionDuration / 3600
+          hours: sessionDuration / 3600,
+          ...(trimmedResearchNote ? { description: trimmedResearchNote } : {}),
         });
       }
 
@@ -482,57 +541,18 @@ export function Header({
       }
 
       // Auto-sync Daily Progress report for today
-      try {
-        const addedHours = sessionDuration > 0 ? (Number((sessionDuration / 3600).toFixed(1)) || 0.1) : 0;
-        const existingProg = (dailyProgressRecords || []).find((p: any) => 
-          ((p.employeeName || p.employee_name)?.toLowerCase() === loggedStaffName.toLowerCase()) && p.date === todayStr
-        );
-        if (isManager) {
-          if (existingProg) {
-            const currentTasksDone = Array.isArray(existingProg.tasksDone || existingProg.tasks_done) ? (existingProg.tasksDone || existingProg.tasks_done) : [];
-            const updatedTasksDone = Array.from(new Set([...currentTasksDone, 'Management & Supervision']));
-            const updatedHours = Number(((existingProg.hoursLogged || existingProg.hours_logged || 0) + addedHours).toFixed(1));
-            await updateDailyProgress(existingProg.id, {
-              tasks_done: updatedTasksDone,
-              hours_logged: updatedHours
-            });
-          } else {
-            await addDailyProgress({
-              employee_name: loggedStaffName,
-              role: currentUser?.role || 'Manager',
-              date: todayStr,
-              tasks_done: ['Management & Supervision'],
-              tasks_pending: [],
-              hours_logged: addedHours,
-              verification_status: 'Pending',
-              rating: 0
-            });
-          }
-        } else {
-          if (existingProg) {
-            const currentTasksDone = Array.isArray(existingProg.tasksDone || existingProg.tasks_done) ? (existingProg.tasksDone || existingProg.tasks_done) : [];
-            const updatedTasksDone = Array.from(new Set([...currentTasksDone, finalJobTitle]));
-            const updatedHours = Number(((existingProg.hoursLogged || existingProg.hours_logged || 0) + addedHours).toFixed(1));
-            await updateDailyProgress(existingProg.id, {
-              tasks_done: updatedTasksDone,
-              hours_logged: updatedHours
-            });
-          } else {
-            await addDailyProgress({
-              employee_name: loggedStaffName,
-              role: currentUser?.role || 'Staff Member',
-              date: todayStr,
-              tasks_done: [finalJobTitle],
-              tasks_pending: [],
-              hours_logged: addedHours,
-              verification_status: 'Pending',
-              rating: 0
-            });
-          }
-        }
-      } catch (err) {
-        console.error('Failed to auto-sync daily progress:', err);
-      }
+      const progressTaskLabel = isManager
+        ? 'Management & Supervision'
+        : endedResearch && trimmedResearchNote
+        ? formatResearchDailyTask(trimmedResearchNote, finalJobTitle)
+        : finalJobTitle;
+      await syncTaskToDailyProgress(
+        loggedStaffName,
+        isManager ? currentUser?.role || 'Manager' : currentUser?.role || 'Staff Member',
+        todayStr,
+        progressTaskLabel,
+        sessionDuration
+      );
 
       setPunchInTime(null);
     } finally {
@@ -628,6 +648,10 @@ export function Header({
 
   const handlePunchToggle = async () => {
     if (isPunchedInOrActive) {
+      if (isEmployee && isTrackingResearch) {
+        setShowResearchPunchOutModal(true);
+        return;
+      }
       await handlePunchOut();
     } else {
       if (!isAdmin) {
@@ -665,6 +689,7 @@ export function Header({
     setShowJobModal(false);
     setIsPunchInModalOpen(false);
     setSelectedJobId('');
+    setSwitchResearchNote('');
     setPunchError(null);
     setPunchPincode('');
 
@@ -784,7 +809,7 @@ export function Header({
     setActiveJobTracker({ jobId: selectedJobId, startTime: now });
 
     const targetJob = jobs.find(j => j.id === selectedJobId);
-    if (targetJob && !selectedJobId.startsWith('activity-') && !selectedJobId.startsWith('fd-')) {
+    if (targetJob && selectedJobId !== RESEARCH_ACTIVITY_ID && !selectedJobId.startsWith('activity-') && !selectedJobId.startsWith('fd-')) {
       await updateJob(selectedJobId, { status: 'Progress', startedAt: new Date(now).toISOString() });
     }
 
@@ -801,12 +826,21 @@ export function Header({
 
   const handleSwitchJob = async () => {
     if (!selectedJobId) return;
+    const trimmedResearchNote = switchResearchNote.trim();
+    if (isTrackingResearch && !trimmedResearchNote) {
+      setPunchError('Please enter what research you completed before switching tasks.');
+      return;
+    }
     const now = Date.now();
 
     // Save time for previous tracked job / activity
     if (activeJobTracker) {
       const elapsed = Math.max(0, Math.floor((now - activeJobTracker.startTime) / 1000));
       const prevJob = jobs.find(j => j.id === activeJobTracker.jobId);
+      const loggedStaffId = currentUser?.id || staff[0]?.id || '1';
+      const loggedStaffName = currentUser?.name || staff.find(s => s.id === loggedStaffId)?.name || 'Unknown';
+      const todayStr = localDateStr(now);
+
       if (prevJob) {
         await updateJob(activeJobTracker.jobId, {
           trackedTime: (prevJob.trackedTime || 0) + elapsed,
@@ -814,9 +848,6 @@ export function Header({
           startedAt: null
         });
         if (elapsed > 0) {
-          const loggedStaffId = currentUser?.id || staff[0]?.id || '1';
-          const loggedStaffName = currentUser?.name || staff.find(s => s.id === loggedStaffId)?.name || 'Unknown';
-          const todayStr = localDateStr(now);
           await addWorkLog({
             staff_id: loggedStaffId,
             staff_name: loggedStaffName,
@@ -829,16 +860,14 @@ export function Header({
             hours: elapsed / 3600
           });
         }
-      } else if (activeJobTracker.jobId.startsWith('activity-') || activeJobTracker.jobId.startsWith('fd-')) {
-        if (elapsed > 0) {
-          let prevTitle = 'Field Duty';
-          const duty = (fieldDuties || []).find(d => d.id === activeJobTracker.jobId);
-          if (duty) prevTitle = duty.name;
-
-          const loggedStaffId = currentUser?.id || staff[0]?.id || '1';
-          const loggedStaffName = currentUser?.name || staff.find(s => s.id === loggedStaffId)?.name || 'Unknown';
-          const todayStr = localDateStr(now);
-
+      } else if (
+        activeJobTracker.jobId === RESEARCH_ACTIVITY_ID ||
+        activeJobTracker.jobId.startsWith('activity-') ||
+        activeJobTracker.jobId.startsWith('fd-')
+      ) {
+        const prevTitle = resolveActivityTitle(activeJobTracker.jobId, fieldDuties);
+        const endedResearch = isResearchActivity(activeJobTracker.jobId, fieldDuties);
+        if (elapsed > 0 || (endedResearch && trimmedResearchNote)) {
           await addWorkLog({
             staff_id: loggedStaffId,
             staff_name: loggedStaffName,
@@ -848,8 +877,18 @@ export function Header({
             start_time: activeJobTracker.startTime,
             end_time: now,
             duration: elapsed,
-            hours: elapsed / 3600
+            hours: elapsed / 3600,
+            ...(trimmedResearchNote ? { description: trimmedResearchNote } : {}),
           });
+        }
+        if (endedResearch && trimmedResearchNote) {
+          await syncTaskToDailyProgress(
+            loggedStaffName,
+            currentUser?.role || 'Staff Member',
+            todayStr,
+            formatResearchDailyTask(trimmedResearchNote, prevTitle),
+            elapsed
+          );
         }
       }
     }
@@ -857,7 +896,7 @@ export function Header({
     // Switch to new job / activity
     setActiveJobTracker({ jobId: selectedJobId, startTime: now });
     const nextJob = jobs.find(j => j.id === selectedJobId);
-    if (nextJob) {
+    if (nextJob && selectedJobId !== RESEARCH_ACTIVITY_ID) {
       await updateJob(selectedJobId, { status: 'Progress', startedAt: new Date(now).toISOString() });
     }
 
@@ -873,10 +912,11 @@ export function Header({
       await updateAttendance(existingAtt.id, { punches: updatedPunches });
     }
 
-    
     setShowJobModal(false);
     setIsPunchInModalOpen(false);
     setSelectedJobId('');
+    setSwitchResearchNote('');
+    setPunchError(null);
   };
 
   const formatTime = (seconds: number) => {
@@ -911,10 +951,8 @@ export function Header({
         {isEmployee && activeJobTracker && (() => {
           const activeJob = jobs.find(j => j.id === activeJobTracker.jobId);
           let title = activeJob?.title;
-          if (!title && (activeJobTracker.jobId.startsWith('activity-') || activeJobTracker.jobId.startsWith('fd-'))) {
-            const duty = (fieldDuties || []).find(d => d.id === activeJobTracker.jobId);
-            if (duty) title = duty.name;
-            else title = 'Field Duty';
+          if (!title) {
+            title = resolveActivityTitle(activeJobTracker.jobId, fieldDuties);
           }
           return (
             <div className="flex items-center gap-2 bg-primary/10 border border-primary/40 px-3 py-1.5 rounded-full shadow-sm max-w-sm">
@@ -927,6 +965,8 @@ export function Header({
               <button 
                 onClick={() => {
                   setSelectedJobId('');
+                  setSwitchResearchNote('');
+                  setPunchError(null);
                   setShowJobModal(true);
                 }}
                 className="flex items-center gap-1 text-[11px] font-bold text-primary bg-white/90 hover:bg-white border border-primary/30 px-2 py-0.5 rounded-full transition-all shrink-0 shadow-2xs hover:scale-105"
@@ -1121,8 +1161,7 @@ export function Header({
               {isPunchedInOrActive && (() => {
                 const activeDutyTitle = activeJobTracker
                   ? (jobs.find(j => j.id === activeJobTracker.jobId)?.title ||
-                     (fieldDuties || []).find(d => d.id === activeJobTracker.jobId)?.name ||
-                     'active duty')
+                     resolveActivityTitle(activeJobTracker.jobId, fieldDuties))
                   : null;
                 return activeJobTracker ? (
                   <div className="p-3 bg-primary/5 border border-primary/20 rounded-xl text-xs text-gray-700 flex items-start gap-2 animate-in fade-in">
@@ -1169,12 +1208,41 @@ export function Header({
                     ))
                   }
                 </optgroup>
+                {activeJobTracker?.jobId !== RESEARCH_ACTIVITY_ID && (
+                  <optgroup label="🔬 In-Office Research & Learning">
+                    <option value={RESEARCH_ACTIVITY_ID}>{RESEARCH_ACTIVITY_TITLE}</option>
+                  </optgroup>
+                )}
                 <optgroup label="🚚 Out-of-Office / Courier Duty">
                   {(fieldDuties || []).map(duty => (
                     <option key={duty.id} value={duty.id}>{duty.name}</option>
                   ))}
                 </optgroup>
               </select>
+
+              {isTrackingResearch && (
+                <div className="space-y-1.5 bg-indigo-50/70 p-3 rounded-xl border border-indigo-200">
+                  <label className="block text-xs font-bold text-indigo-900 uppercase tracking-wider">
+                    What research did you make? <span className="text-rose-500">*</span>
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={switchResearchNote}
+                    onChange={(e) => {
+                      setSwitchResearchNote(e.target.value);
+                      if (punchError && e.target.value.trim()) setPunchError(null);
+                    }}
+                    placeholder="Briefly describe the research you completed before switching tasks..."
+                    className="w-full px-3 py-2 bg-white border border-indigo-200 rounded-xl text-xs text-gray-800 placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 resize-none"
+                  />
+                </div>
+              )}
+
+              {selectedJobId && isResearchActivity(selectedJobId, fieldDuties) && (
+                <div className="p-2.5 bg-indigo-50/80 border border-indigo-200/80 rounded-xl text-[11px] text-indigo-900 leading-relaxed">
+                  🔬 While tracking <strong>Research</strong>, you&apos;ll be prompted to record what research you made when switching tasks or punching out.
+                </div>
+              )}
 
               {!isPunchedIn && !activeJobTracker && geoRestrictionsEnabled && (
                 <div className="space-y-1">
@@ -1227,7 +1295,7 @@ export function Header({
                 id="confirm-punch-modal-btn"
                 type="button"
                 onClick={activeJobTracker ? handleSwitchJob : confirmPunchIn}
-                disabled={!selectedJobId}
+                disabled={!selectedJobId || (Boolean(activeJobTracker) && isTrackingResearch && !switchResearchNote.trim())}
                 className="px-5 py-2 bg-primary hover:bg-primary/90 disabled:opacity-50 text-white text-sm font-bold rounded-xl transition-all shadow-sm flex items-center gap-1.5 cursor-pointer"
               >
                 <ArrowRightLeft className="w-4 h-4" />
@@ -1237,6 +1305,20 @@ export function Header({
           </div>
         </div>,
         document.body
+      )}
+
+      {/* Research Summary Modal on Punch Out */}
+      {showResearchPunchOutModal && activeJobTracker && (
+        <ResearchNotesModal
+          activityTitle={resolveActivityTitle(activeJobTracker.jobId, fieldDuties)}
+          elapsedSeconds={elapsedJobTime}
+          confirmLabel="Save Research & Punch Out"
+          onConfirm={async (note) => {
+            setShowResearchPunchOutModal(false);
+            await handlePunchOut(note);
+          }}
+          onCancel={() => setShowResearchPunchOutModal(false)}
+        />
       )}
 
       {/* Manager Geo PIN Verification Modal for Punch In */}

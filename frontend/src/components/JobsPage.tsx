@@ -11,8 +11,15 @@ import { SearchableSelect, sortSelectOptions } from './SearchableSelect';
 import { QuickAddClientModal } from './QuickAddClientModal';
 import { QuickAddProductModal } from './QuickAddProductModal';
 import { JobDetailsModal } from './JobDetailsModal';
+import { ResearchNotesModal } from './ResearchNotesModal';
 import { SmartDatePicker } from './SmartDatePicker';
 import { Pagination } from './Pagination';
+import {
+  RESEARCH_ACTIVITY_ID,
+  formatResearchDailyTask,
+  isResearchActivity,
+  resolveActivityTitle,
+} from '../utils/researchActivity';
 
 interface LiveJobTimeCellProps {
   job: any;
@@ -366,7 +373,8 @@ const matchesJobTypeFilter = (job: any, selectedTypes: string[]): boolean => {
 export function JobsPage() {
   const { confirm } = useConfirm();
   const toast = useToast();
-  const { jobs, addJob, updateJob, deleteJob, staff, clients, vendors, products, activeFilterIntent, setActiveFilterIntent, activeJobTracker, setActiveJobTracker, currentUserRole, currentUser, isPunchedIn, setIsPunchedIn, setPunchInTime, attendance, addAttendance, updateAttendance, hasPermission, openPunchInModal, addWorkLog, setIsPunchInModalOpen, fieldDuties } = useData();
+  const { jobs, addJob, updateJob, deleteJob, staff, clients, vendors, products, activeFilterIntent, setActiveFilterIntent, activeJobTracker, setActiveJobTracker, currentUserRole, currentUser, isPunchedIn, setIsPunchedIn, setPunchInTime, attendance, addAttendance, updateAttendance, hasPermission, openPunchInModal, addWorkLog, setIsPunchInModalOpen, fieldDuties, dailyProgressRecords, addDailyProgress, updateDailyProgress } = useData();
+  const [pendingResearchSwitchJobId, setPendingResearchSwitchJobId] = useState<string | null>(null);
   const { officeStartTime, lateBufferMinutes, enableLatePenalty, latePenaltyAction, latePenaltyAmount, dateFormat } = useSettings();
   const [searchTerm, setSearchTerm] = useState('');
   const [showFilters, setShowFilters] = useState(false);
@@ -1157,9 +1165,16 @@ export function JobsPage() {
     }
   };
 
-  const logWorkSession = async (jobId: string, jobTitle: string, startTime: number, endTime: number) => {
+  const logWorkSession = async (
+    jobId: string,
+    jobTitle: string,
+    startTime: number,
+    endTime: number,
+    description?: string
+  ) => {
     const duration = Math.max(0, Math.floor((endTime - startTime) / 1000));
-    if (duration <= 0) return;
+    const trimmedDesc = String(description || '').trim();
+    if (duration <= 0 && !trimmedDesc) return;
     const loggedStaffId = currentUser?.id || staff[0]?.id || '1';
     const loggedStaffName = currentUser?.name || staff.find(s => s.id === loggedStaffId)?.name || 'Unknown';
     const todayStr = localDateStr(endTime);
@@ -1173,7 +1188,8 @@ export function JobsPage() {
         start_time: startTime,
         end_time: endTime,
         duration,
-        hours: duration / 3600
+        hours: duration / 3600,
+        ...(trimmedDesc ? { description: trimmedDesc } : {}),
       });
     } catch (err) {
       console.error('Failed to save work log:', err);
@@ -1263,7 +1279,7 @@ export function JobsPage() {
     return false;
   };
 
-  const handleStartTracker = async (jobId: string) => {
+  const handleStartTracker = async (jobId: string, researchNoteFromModal?: string) => {
     const job = jobs.find(j => j.id === jobId);
     if (!job) return;
     
@@ -1273,8 +1289,19 @@ export function JobsPage() {
       return;
     }
 
+    if (
+      researchNoteFromModal === undefined &&
+      activeJobTracker &&
+      activeJobTracker.jobId !== jobId &&
+      isResearchActivity(activeJobTracker.jobId, fieldDuties)
+    ) {
+      setPendingResearchSwitchJobId(jobId);
+      return;
+    }
+
     const now = Date.now();
     const loggedStaffId = currentUser?.id || staff[0]?.id || '1';
+    const loggedStaffName = currentUser?.name || staff.find(s => s.id === loggedStaffId)?.name || 'Unknown';
 
     // 1. Ensure employee is clocked in (respecting IP / Hours / Geo PIN restrictions) BEFORE starting job tracker
     try {
@@ -1292,7 +1319,7 @@ export function JobsPage() {
 
     // 2. If switching directly from an existing running job or field duty, log the previous session
     if (activeJobTracker && activeJobTracker.jobId !== jobId) {
-      const elapsed = Math.floor((now - activeJobTracker.startTime) / 1000);
+      const elapsed = Math.max(0, Math.floor((now - activeJobTracker.startTime) / 1000));
       const prev = jobs.find((j: any) => j.id === activeJobTracker.jobId);
       if (prev) {
         const updatePayload: any = { 
@@ -1304,12 +1331,57 @@ export function JobsPage() {
         if (elapsed > 0) {
           await logWorkSession(prev.id, prev.title || 'Job', activeJobTracker.startTime, now);
         }
-      } else if (activeJobTracker.jobId.startsWith('activity-') || activeJobTracker.jobId.startsWith('fd-')) {
-        let prevTitle = 'Field Duty';
-        const duty = (fieldDuties || []).find((d: any) => d.id === activeJobTracker.jobId);
-        if (duty) prevTitle = duty.name;
-        if (elapsed > 0) {
-          await logWorkSession(activeJobTracker.jobId, prevTitle, activeJobTracker.startTime, now);
+      } else if (
+        activeJobTracker.jobId === RESEARCH_ACTIVITY_ID ||
+        activeJobTracker.jobId.startsWith('activity-') ||
+        activeJobTracker.jobId.startsWith('fd-')
+      ) {
+        const prevTitle = resolveActivityTitle(activeJobTracker.jobId, fieldDuties);
+        const trimmedResearchNote = String(researchNoteFromModal || '').trim();
+        if (elapsed > 0 || trimmedResearchNote) {
+          await logWorkSession(
+            activeJobTracker.jobId,
+            prevTitle,
+            activeJobTracker.startTime,
+            now,
+            trimmedResearchNote || undefined
+          );
+        }
+        if (isResearchActivity(activeJobTracker.jobId, fieldDuties) && trimmedResearchNote) {
+          try {
+            const todayStr = localDateStr(now);
+            const addedHours = elapsed > 0 ? (Number((elapsed / 3600).toFixed(1)) || 0.1) : 0;
+            const taskEntry = formatResearchDailyTask(trimmedResearchNote, prevTitle);
+            const existingProg = (dailyProgressRecords || []).find(
+              (p: any) =>
+                (p.employeeName || p.employee_name)?.toLowerCase() === loggedStaffName.toLowerCase() &&
+                p.date === todayStr
+            );
+            if (existingProg) {
+              const currentTasksDone = Array.isArray(existingProg.tasksDone || existingProg.tasks_done)
+                ? existingProg.tasksDone || existingProg.tasks_done
+                : [];
+              await updateDailyProgress(existingProg.id, {
+                tasks_done: Array.from(new Set([...currentTasksDone, taskEntry])),
+                hours_logged: Number(
+                  ((existingProg.hoursLogged || existingProg.hours_logged || 0) + addedHours).toFixed(1)
+                ),
+              });
+            } else {
+              await addDailyProgress({
+                employee_name: loggedStaffName,
+                role: currentUser?.role || 'Staff Member',
+                date: todayStr,
+                tasks_done: [taskEntry],
+                tasks_pending: [],
+                hours_logged: addedHours,
+                verification_status: 'Pending',
+                rating: 0,
+              });
+            }
+          } catch (err) {
+            console.error('Failed to auto-sync research to daily progress:', err);
+          }
         }
       }
     }
@@ -3344,6 +3416,20 @@ export function JobsPage() {
         <JobDetailsModal
           job={viewOnlyJob}
           onClose={() => setViewOnlyJob(null)}
+        />
+      )}
+      {/* Research Summary Modal when switching from Research to a Job */}
+      {pendingResearchSwitchJobId && activeJobTracker && (
+        <ResearchNotesModal
+          activityTitle={resolveActivityTitle(activeJobTracker.jobId, fieldDuties)}
+          elapsedSeconds={Math.max(0, Math.floor((Date.now() - activeJobTracker.startTime) / 1000))}
+          confirmLabel="Save Research & Start Job"
+          onConfirm={async (note) => {
+            const targetJobId = pendingResearchSwitchJobId;
+            setPendingResearchSwitchJobId(null);
+            await handleStartTracker(targetJobId, note);
+          }}
+          onCancel={() => setPendingResearchSwitchJobId(null)}
         />
       )}
     </div>
