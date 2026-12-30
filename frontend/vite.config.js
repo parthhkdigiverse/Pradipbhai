@@ -4,8 +4,17 @@ import tailwindcss from '@tailwindcss/vite'
 import path from 'path'
 
 const __dirname = import.meta.dirname
-const BACKEND_PORT = process.env.BACKEND_PORT || '8002'
+const BACKEND_PORT = process.env.BACKEND_PORT || '8000'
 const FRONTEND_PORT = parseInt(process.env.FRONTEND_PORT || '5173', 10)
+
+const apiProxy = {
+  '/api': {
+    target: `http://127.0.0.1:${BACKEND_PORT}`,
+    changeOrigin: true,
+    secure: false,
+    ws: true,
+  }
+}
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
@@ -29,13 +38,11 @@ export default defineConfig({
   server: {
     port: FRONTEND_PORT,
     host: true,
-    proxy: {
-      '/api': {
-        target: `http://127.0.0.1:${BACKEND_PORT}`,
-        changeOrigin: true,
-        secure: false,
-        ws: true,
-      }
-    }
+    proxy: apiProxy
+  },
+  preview: {
+    port: FRONTEND_PORT,
+    host: true,
+    proxy: apiProxy
   }
 })
