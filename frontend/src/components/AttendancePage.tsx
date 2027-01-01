@@ -1,5 +1,5 @@
 import { useState, useMemo, useRef, useEffect } from 'react';
-import { Calendar, Search, CheckCircle, Check, X, User, Clock, History, AlertTriangle, Edit2, Plus, Trash2, Download } from 'lucide-react';
+import { Calendar, Search, CheckCircle, Check, X, User, Clock, History, AlertTriangle, Edit2, Plus, Trash2, Download, Loader2 } from 'lucide-react';
 import { useData } from '../context/DataContext';
 import { useSettings } from '../context/SettingsContext';
 import { formatDate } from '../utils/dateFormatter';
@@ -116,6 +116,7 @@ export function AttendancePage() {
     hasPermission(currentUserRole, 'Manage Payroll') ||
     hasPermission(currentUserRole, 'Approve/Reject Leaves');
   const [activeTab, setActiveTab] = useState<'daily' | 'employee' | 'history'>('daily');
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   
   const [searchTerm, setSearchTerm] = useState('');
   const [filterStatus, setFilterStatus] = useState('All');
@@ -1177,9 +1178,13 @@ export function AttendancePage() {
               <div className="flex items-center gap-3">
                 <span className="text-xs text-gray-500 font-semibold">Total Logs: {employeeHistory.records.length}</span>
                 {employeeHistory.emp && (
-                  <button
+                    <button
                     type="button"
+                    disabled={isDownloadingPdf}
                     onClick={async () => {
+                      if (isDownloadingPdf) return;
+                      setIsDownloadingPdf(true);
+                      try {
                       const emp = employeeHistory.emp!;
                       const esc = (v: any) =>
                         String(v ?? '')
@@ -1217,8 +1222,8 @@ export function AttendancePage() {
                         const rowBg = rec.status === 'Absent' ? 'background:#fff1f2;' : '';
 
                         return `<tr style="${rowBg}">
-                          <td><b>${esc(formatDate(rec.date, dateFormat))}</b></td>
-                          <td>${esc(dayName)}</td>
+                          <td style="white-space:nowrap;"><b>${esc(formatDate(rec.date, dateFormat))}</b></td>
+                          <td style="white-space:nowrap;">${esc(dayName)}</td>
                           <td class="c">${esc(cIn || '--:--')}</td>
                           <td class="c">${esc(cOut || '--:--')}</td>
                           <td style="font-family:monospace;font-size:11px;">${esc(sessionsText)}</td>
@@ -1286,12 +1291,16 @@ export function AttendancePage() {
                         </table>
                         </body></html>`;
 
-                      await downloadHtmlAsPdf(html, `Attendance_${emp.name || 'Employee'}_${periodLabel}.pdf`);
+                      const empName = String(emp.name || 'Employee').trim();
+                      await downloadHtmlAsPdf(html, `${empName}_${periodLabel} Attendance.pdf`);
+                      } finally {
+                        setIsDownloadingPdf(false);
+                      }
                     }}
-                    className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-sm transition-colors flex items-center gap-1.5 cursor-pointer"
+                    className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white rounded-xl text-xs font-bold shadow-sm transition-colors flex items-center gap-1.5 cursor-pointer"
                   >
-                    <Download className="w-3.5 h-3.5" />
-                    Download PDF
+                    {isDownloadingPdf ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                    {isDownloadingPdf ? 'Generating PDF...' : 'Download PDF'}
                   </button>
                 )}
               </div>
