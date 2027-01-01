@@ -1,6 +1,6 @@
 import { useState, useMemo } from 'react';
-import { X, Printer, FileCheck, Calendar, IndianRupee, RotateCcw } from 'lucide-react';
-import { printHtmlDocument } from '../utils/printHtml';
+import { X, Download, FileCheck, Calendar, IndianRupee, RotateCcw, Loader2 } from 'lucide-react';
+import { downloadHtmlAsPdf } from '../utils/printHtml';
 
 export type CertificatePeriodPreset =
   | 'last_1'
@@ -122,6 +122,7 @@ export function SalaryCertificateModal({
     'Managing Director / Authorized Signatory'
   );
   const [amountOverrides, setAmountOverrides] = useState<Record<string, number>>({});
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
 
   const handleStaffChange = (newId: string) => {
     setSelectedStaffId(newId);
@@ -256,8 +257,10 @@ export function SalaryCertificateModal({
   const roleArticle = /^[aeiou]/i.test(cleanDesignation) ? 'an' : 'a';
   const joinLabel = /^\d{4}-\d{2}$/.test(joinMonth) ? formatMonthYear(joinMonth) : joinMonth || '—';
 
-  const handlePrintCertificate = () => {
-    if (rows.length === 0) return;
+  const handleDownloadCertificate = async () => {
+    if (rows.length === 0 || isDownloadingPdf) return;
+    setIsDownloadingPdf(true);
+    try {
     const esc = (v: any) =>
       String(v ?? '')
         .replace(/&/g, '&amp;')
@@ -304,7 +307,7 @@ export function SalaryCertificateModal({
           max-width: 780px;
           margin: 0 auto;
           padding: 26px 32px 18px;
-          min-height: calc(100vh - 34mm);
+          min-height: 980px;
           display: flex;
           flex-direction: column;
         }
@@ -477,7 +480,10 @@ export function SalaryCertificateModal({
       </div>
     </body></html>`;
 
-    printHtmlDocument(html, 'width=860,height=960');
+      await downloadHtmlAsPdf(html, `Salary_Certificate_${employeeName || 'Employee'}.pdf`);
+    } finally {
+      setIsDownloadingPdf(false);
+    }
   };
 
   const PERIOD_OPTIONS: { id: CertificatePeriodPreset; label: string }[] = [
@@ -917,11 +923,12 @@ export function SalaryCertificateModal({
             </button>
             <button
               type="button"
-              disabled={rows.length === 0}
-              onClick={handlePrintCertificate}
+              disabled={rows.length === 0 || isDownloadingPdf}
+              onClick={handleDownloadCertificate}
               className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl text-sm font-bold shadow-lg shadow-indigo-600/20 hover:shadow-xl hover:shadow-indigo-600/30 transition-all hover:-translate-y-0.5 flex items-center gap-2 cursor-pointer"
             >
-              <Printer className="w-4 h-4" /> Download / Print PDF
+              {isDownloadingPdf ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+              {isDownloadingPdf ? 'Generating PDF...' : 'Download PDF'}
             </button>
           </div>
         </div>

@@ -1,11 +1,11 @@
 import { useState, useMemo, useEffect, useRef } from 'react';
-import { Search, Calculator, IndianRupee, FileText, FileCheck, X, CheckCircle, Calendar, RefreshCw } from 'lucide-react';
+import { Search, Calculator, IndianRupee, FileText, FileCheck, Download, X, CheckCircle, Calendar, RefreshCw, Loader2 } from 'lucide-react';
 import { useData } from '../context/DataContext';
 import { useSettings } from '../context/SettingsContext';
 import { useToast } from '../context/ToastContext';
 import { formatDate } from '../utils/dateFormatter';
 import { numberToWords } from '../utils/numberToWords';
-import { printHtmlDocument } from '../utils/printHtml';
+import { downloadHtmlAsPdf, downloadHtmlPagesAsPdf } from '../utils/printHtml';
 import { SearchableSelect } from './SearchableSelect';
 import { SalaryCertificateModal } from './SalaryCertificateModal';
 import {
@@ -40,6 +40,8 @@ export function PayrollPage() {
   const [filterStatus, setFilterStatus] = useState('All');
   const [selectedPayslip, setSelectedPayslip] = useState<any>(null);
   const [certificateStaff, setCertificateStaff] = useState<any>(null);
+  const [isDownloadingAllPayslips, setIsDownloadingAllPayslips] = useState(false);
+  const [isDownloadingSinglePayslip, setIsDownloadingSinglePayslip] = useState(false);
 
   // Deduction Breakdown & Note Modal State
   const [deductionModalData, setDeductionModalData] = useState<{
@@ -838,6 +840,246 @@ export function PayrollPage() {
     }
   };
 
+  const buildPayslipHtml = (empItem: any) => {
+    const esc = (v: any) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const fmtMoney = (n: number) =>
+      Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const isYearly = empItem.mode === 'yearly';
+
+    let periodLabel = String(selectedMonth || '');
+    if (isYearly) {
+      periodLabel = `FY ${empItem.year || ''}`;
+    } else if (/^\d{4}-\d{2}$/.test(selectedMonth)) {
+      const [yy, mm] = selectedMonth.split('-').map(Number);
+      periodLabel = new Date(yy, mm - 1, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+    }
+
+    const deletedSet = new Set(deletedSundayDates || []);
+    const countSundaysInMonth = (ym: string) => {
+      const [yStr, mStr] = ym.split('-');
+      const y = parseInt(yStr, 10);
+      const m = parseInt(mStr, 10);
+      if (isNaN(y) || isNaN(m)) return 0;
+      const days = new Date(y, m, 0).getDate();
+      let cnt = 0;
+      for (let d = 1; d <= days; d++) {
+        const dt = new Date(y, m - 1, d);
+        if (dt.getDay() === 0) {
+          const iso = `${yStr}-${mStr}-${String(d).padStart(2, '0')}`;
+          if (!deletedSet.has(iso)) cnt++;
+        }
+      }
+      return cnt;
+    };
+
+    const calendarDays = isYearly
+      ? (empItem.monthDataList || []).reduce((s: number, m: any) => s + Number(m.daysInMonth || 0), 0)
+      : Number(empItem.daysInMonth || 0);
+    const paidHolidays = isYearly
+      ? Number(empItem.holidaysInYear || 0)
+      : Number(empItem.holidaysInMonth || 0);
+    const weeklyOffs = isYearly
+      ? (empItem.monthDataList || []).reduce((s: number, m: any) => s + countSundaysInMonth(m.month), 0)
+      : countSundaysInMonth(selectedMonth);
+    const workingDays = isYearly
+      ? (empItem.monthDataList || []).reduce((s: number, m: any) => s + Number(m.workingDays || 0), 0)
+      : Number(empItem.workingDays || 0);
+
+    const presentDays = Number(empItem.stats?.daysPresent || 0);
+    const halfDays = Number(empItem.stats?.daysHalf || 0);
+    const absentDays = Number(empItem.stats?.daysAbsent || 0);
+    const paidLeaveDays = Number(empItem.stats?.paidLeaveDays ?? empItem.stats?.daysLeave ?? 0);
+    const unpaidLeaveDays = Number(empItem.stats?.unpaidLeaveDays || 0) + absentDays;
+    const payableDays = Math.max(0, workingDays - unpaidLeaveDays - halfDays * 0.5);
+
+    const rawJoinDate = empItem.joinDate || empItem.join_date || '';
+    const formattedJoinDate = rawJoinDate ? formatDate(rawJoinDate, dateFormat) : '—';
+    const orderedStaff = [...(staff || [])].sort((a: any, b: any) => {
+      const jA = String(a?.joinDate || a?.join_date || '9999-99-99');
+      const jB = String(b?.joinDate || b?.join_date || '9999-99-99');
+      if (jA !== jB) return jA.localeCompare(jB);
+      const nCmp = String(a?.name || '').localeCompare(String(b?.name || ''));
+      if (nCmp !== 0) return nCmp;
+      return String(a?.id || '').localeCompare(String(b?.id || ''));
+    });
+    const staffSeqIdx = orderedStaff.findIndex((s: any) => s?.id === empItem.id);
+    const seqNum = String(staffSeqIdx >= 0 ? staffSeqIdx + 1 : 1).padStart(3, '0');
+    const employeeCode = `ACH-${seqNum}`;
+    const yearPart = isYearly ? String(empItem.fy || new Date().getFullYear()) : String(selectedMonth || '').slice(0, 4) || String(new Date().getFullYear());
+    const monthPart = /^\d{4}-\d{2}$/.test(selectedMonth) ? selectedMonth.slice(5, 7) : '';
+    const payslipNo = isYearly
+      ? `ACH/FY-${empItem.year || yearPart}/${seqNum}`
+      : `ACH/${yearPart}/${monthPart ? `${monthPart}/` : ''}${seqNum}`;
+
+    const basicAmt = Number(empItem.basic || 0);
+    const totalDed = Number(empItem.deductions || 0);
+    const netAmt = Number(empItem.netPay || 0);
+    const netWords = numberToWords(Math.max(0, Math.round(netAmt)));
+
+    const paymentModeText =
+      empItem.status === 'Paid'
+        ? `Bank Transfer (${empItem.paymentAccount || 'Current'} Account)`
+        : empItem.status === 'Partial'
+        ? 'Bank Transfer (Partial Paid)'
+        : 'Pending Payment';
+
+    const dedRows = (empItem.deductionBreakdown || []).length > 0
+      ? (empItem.deductionBreakdown || [])
+          .map((item: any) => `
+            <tr>
+              <td>
+                ${esc(item.title)}${item.dates ? ` <span class="muted">(${esc(item.dates)})</span>` : ''}
+                ${item.reason ? `<div class="muted">${esc(item.reason)}</div>` : ''}
+              </td>
+              <td class="num">${item.amount !== undefined ? `${item.amount < 0 ? '-' : ''}${fmtMoney(Math.abs(item.amount))}` : '—'}</td>
+            </tr>
+          `)
+          .join('')
+      : totalDed > 0
+      ? `<tr><td>Deductions${empItem.deductionReason ? ` <span class="muted">(${esc(empItem.deductionReason)})</span>` : ''}</td><td class="num">${fmtMoney(totalDed)}</td></tr>`
+      : `<tr><td class="muted">No Deductions</td><td class="num">0.00</td></tr>`;
+
+    const monthRows = isYearly
+      ? (empItem.monthDataList || [])
+          .map((m: any) => `
+            <tr>
+              <td>${esc(m.displayMonth || m.month)}</td>
+              <td class="num">${fmtMoney(m.basic || 0)}</td>
+              <td class="num">${fmtMoney(m.deductions || 0)}</td>
+              <td class="num"><strong>${fmtMoney(m.netPay || 0)}</strong></td>
+              <td>${esc(m.status)}</td>
+            </tr>
+          `)
+          .join('')
+      : '';
+
+    return `<!doctype html><html><head><meta charset="utf-8" /><title>Salary Slip - ${esc(empItem.name)} (${esc(periodLabel)})</title>
+      <style>
+        @page { size: A4; margin: 16mm 14mm; }
+        * { box-sizing: border-box; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #0f172a; margin: 0; padding: 24px 28px; max-width: 800px; margin-inline: auto; font-size: 13px; line-height: 1.45; background: #ffffff; }
+        .top-bar { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 1.5px solid #cbd5e1; padding-bottom: 10px; }
+        .brand-main { font-size: 28px; font-weight: 900; letter-spacing: 0.5px; line-height: 1; color: #0f172a; }
+        .brand-sub { font-size: 12px; font-weight: 800; letter-spacing: 0.8px; color: #0f172a; margin-top: 5px; }
+        .slip-title { font-size: 17px; font-weight: 900; letter-spacing: 0.5px; text-align: right; color: #0f172a; }
+        .slip-period { font-size: 13px; color: #475569; text-align: right; margin-top: 4px; font-weight: 500; }
+        .meta-line { font-size: 11px; color: #64748b; padding: 8px 0 14px; border-bottom: 1px solid #e2e8f0; margin-bottom: 16px; display: flex; justify-content: space-between; }
+        .sec-title { font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.5px; color: #0f172a; margin: 16px 0 8px; }
+        .info-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 28px; font-size: 12.5px; margin-bottom: 10px; }
+        .info-row { display: flex; gap: 6px; }
+        .info-lbl { color: #334155; }
+        .info-val { color: #0f172a; font-weight: 600; }
+        .att-box { background: #eef2f6; border-radius: 4px; padding: 12px 14px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px 18px; font-size: 12.5px; margin-bottom: 18px; }
+        table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 12.5px; }
+        th { background: #eef2f6; color: #0f172a; font-size: 11.5px; font-weight: 800; text-transform: uppercase; padding: 9px 12px; text-align: left; }
+        td { padding: 9px 12px; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
+        th.num, td.num { text-align: right; white-space: nowrap; }
+        .total-row td { font-weight: 800; border-bottom: 1.5px solid #cbd5e1; color: #0f172a; }
+        .muted { color: #64748b; font-size: 11px; }
+        .net-box { background: #eef2f6; border-radius: 4px; padding: 14px 16px; margin-top: 18px; }
+        .net-top { display: flex; justify-content: space-between; align-items: center; }
+        .net-lbl { font-size: 13px; font-weight: 800; text-transform: uppercase; color: #0f172a; }
+        .net-amt { font-size: 22px; font-weight: 900; color: #0f172a; }
+        .net-words { font-size: 11.5px; color: #334155; margin-top: 8px; }
+        .sign-row { display: flex; justify-content: space-between; align-items: flex-end; margin-top: 22px; font-size: 12px; }
+        .sign-right { font-weight: 800; color: #0f172a; text-align: right; }
+        .note-line { font-size: 11px; color: #64748b; margin-top: 12px; }
+        .page-footer { margin-top: 32px; padding-top: 8px; border-top: 1px solid #cbd5e1; display: flex; justify-content: space-between; font-size: 11px; color: #64748b; }
+      </style></head><body>
+      <div class="top-bar">
+        <div>
+          <div class="brand-main">ALPHA</div>
+          <div class="brand-sub">CREATIVE HUB</div>
+        </div>
+        <div>
+          <div class="slip-title">${isYearly ? 'ANNUAL SALARY STATEMENT' : 'SALARY SLIP'}</div>
+          <div class="slip-period">${esc(periodLabel)}</div>
+        </div>
+      </div>
+      <div class="meta-line">
+        <span>Payslip No. ${esc(payslipNo)}</span>
+        <span>Status: <strong>${esc(empItem.status || 'Pending')}</strong></span>
+      </div>
+
+      <div class="sec-title">Employee Information</div>
+      <div class="info-grid">
+        <div class="info-row"><span class="info-lbl">Employee Name:</span><span class="info-val">${esc(empItem.name)}</span></div>
+        <div class="info-row"><span class="info-lbl">Employee ID:</span><span class="info-val">${esc(employeeCode)}</span></div>
+        <div class="info-row"><span class="info-lbl">Designation:</span><span class="info-val">${esc(empItem.role || 'Staff')}</span></div>
+        <div class="info-row"><span class="info-lbl">Department:</span><span class="info-val">${esc(empItem.department || 'Creative')}</span></div>
+        <div class="info-row"><span class="info-lbl">Joining Date:</span><span class="info-val">${esc(formattedJoinDate)}</span></div>
+        <div class="info-row"><span class="info-lbl">Payment Status:</span><span class="info-val">${esc(empItem.status || 'Pending')}</span></div>
+      </div>
+
+      <div class="sec-title">Attendance Summary</div>
+      <div class="att-box">
+        <div>Calendar Days: <strong>${calendarDays}</strong></div>
+        <div>Weekly Offs: <strong>${weeklyOffs}</strong></div>
+        <div>Paid Holidays: <strong>${paidHolidays}</strong></div>
+        <div>Working Days: <strong>${workingDays}</strong></div>
+        <div>Present Days: <strong>${presentDays}${halfDays > 0 ? ` (+${halfDays} half)` : ''}</strong></div>
+        <div>Paid Leave: <strong>${paidLeaveDays}</strong></div>
+        <div>Unpaid Leave / Absent: <strong>${unpaidLeaveDays}</strong></div>
+        <div>Payable Days: <strong>${payableDays}</strong></div>
+      </div>
+
+      <table>
+        <thead><tr><th>Earnings</th><th class="num">Amount (INR)</th></tr></thead>
+        <tbody>
+          <tr><td>${isYearly ? 'Annual Basic Salary' : 'Monthly Salary'}</td><td class="num">${fmtMoney(basicAmt)}</td></tr>
+          <tr class="total-row"><td>Total Earnings</td><td class="num">${fmtMoney(basicAmt)}</td></tr>
+        </tbody>
+      </table>
+
+      <table>
+        <thead><tr><th>Deductions</th><th class="num">Amount (INR)</th></tr></thead>
+        <tbody>
+          ${dedRows}
+          <tr class="total-row"><td>Total Deductions</td><td class="num">${fmtMoney(totalDed)}</td></tr>
+        </tbody>
+      </table>
+
+      <div class="net-box">
+        <div class="net-top">
+          <span class="net-lbl">Net Salary Payable</span>
+          <span class="net-amt">₹${fmtMoney(netAmt)}</span>
+        </div>
+        <div class="net-words">Rupees ${esc(netWords)}.</div>
+      </div>
+
+      ${isYearly && monthRows ? `<div class="sec-title" style="margin-top:20px;">12-Month Breakdown</div><table><thead><tr><th>Month</th><th class="num">Basic</th><th class="num">Deductions</th><th class="num">Net Pay</th><th>Status</th></tr></thead><tbody>${monthRows}</tbody></table>` : ''}
+
+      <div class="sign-row">
+        <div>Payment Mode: ${esc(paymentModeText)}</div>
+        <div class="sign-right">For Alpha Creative Hub | Authorized Signatory</div>
+      </div>
+      <div class="note-line">Confidential | System-generated salary slip.</div>
+
+      <div class="page-footer">
+        <span>Alpha Creative Hub | Surat, Gujarat</span>
+        <span>www.alphacreativehub.com</span>
+      </div>
+    </body></html>`;
+  };
+
+  const handleDownloadAllPayslipsPdf = async () => {
+    if (displayedPayroll.length === 0) {
+      toast.error('No staff payroll records found to generate payslips.');
+      return;
+    }
+    setIsDownloadingAllPayslips(true);
+    try {
+      const periodTag = filterMode === 'yearly' ? getFYLabel(selectedFY) : selectedMonth;
+      const htmlPages = displayedPayroll.map(buildPayslipHtml);
+      await downloadHtmlPagesAsPdf(htmlPages, `All_Payslips_${periodTag}.pdf`);
+    } catch (err) {
+      console.error('Failed to generate combined payslips PDF:', err);
+      toast.error('Failed to generate PDF. Please try again.');
+    } finally {
+      setIsDownloadingAllPayslips(false);
+    }
+  };
+
   return (
     <div className="w-full relative">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
@@ -902,6 +1144,18 @@ export function PayrollPage() {
             </div>
           )}
           
+          {displayedPayroll.length > 0 && (
+            <button
+              type="button"
+              disabled={isDownloadingAllPayslips}
+              onClick={handleDownloadAllPayslipsPdf}
+              className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-xl text-sm font-bold shadow-md shadow-emerald-600/20 hover:shadow-lg hover:shadow-emerald-600/25 transition-all hover:-translate-y-0.5 flex items-center gap-2 cursor-pointer"
+              title={`Download combined PDF of all ${displayedPayroll.length} displayed payslips`}
+            >
+              {isDownloadingAllPayslips ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+              {isDownloadingAllPayslips ? 'Generating PDF...' : `All Payslips PDF (${displayedPayroll.length})`}
+            </button>
+          )}
           {staff.length > 0 && (
             <button
               type="button"
@@ -1662,234 +1916,24 @@ export function PayrollPage() {
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  const esc = (v: any) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-                  const fmtMoney = (n: number) =>
-                    Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-                  const isYearly = selectedPayslip.mode === 'yearly';
-
-                  // Format period label (e.g. "November 2026" for monthly, "FY 2026-27" for yearly)
-                  let periodLabel = String(selectedMonth || '');
-                  if (isYearly) {
-                    periodLabel = `FY ${selectedPayslip.year || ''}`;
-                  } else if (/^\d{4}-\d{2}$/.test(selectedMonth)) {
-                    const [yy, mm] = selectedMonth.split('-').map(Number);
-                    periodLabel = new Date(yy, mm - 1, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+                disabled={isDownloadingSinglePayslip}
+                onClick={async () => {
+                  setIsDownloadingSinglePayslip(true);
+                  try {
+                    const periodTag = selectedPayslip.mode === 'yearly' ? `FY_${selectedPayslip.year || selectedFY}` : selectedMonth;
+                    const html = buildPayslipHtml(selectedPayslip);
+                    await downloadHtmlAsPdf(html, `Salary_Slip_${selectedPayslip.name || 'Employee'}_${periodTag}.pdf`);
+                  } catch (err) {
+                    console.error('Failed to download payslip PDF:', err);
+                    toast.error('Failed to generate payslip PDF.');
+                  } finally {
+                    setIsDownloadingSinglePayslip(false);
                   }
-
-                  // Compute calendar stats cleanly for monthly or yearly view
-                  const deletedSet = new Set(deletedSundayDates || []);
-                  const countSundaysInMonth = (ym: string) => {
-                    const [yStr, mStr] = ym.split('-');
-                    const y = parseInt(yStr, 10);
-                    const m = parseInt(mStr, 10);
-                    if (isNaN(y) || isNaN(m)) return 0;
-                    const days = new Date(y, m, 0).getDate();
-                    let cnt = 0;
-                    for (let d = 1; d <= days; d++) {
-                      const dt = new Date(y, m - 1, d);
-                      if (dt.getDay() === 0) {
-                        const iso = `${yStr}-${mStr}-${String(d).padStart(2, '0')}`;
-                        if (!deletedSet.has(iso)) cnt++;
-                      }
-                    }
-                    return cnt;
-                  };
-
-                  const calendarDays = isYearly
-                    ? (selectedPayslip.monthDataList || []).reduce((s: number, m: any) => s + Number(m.daysInMonth || 0), 0)
-                    : Number(selectedPayslip.daysInMonth || 0);
-                  const paidHolidays = isYearly
-                    ? Number(selectedPayslip.holidaysInYear || 0)
-                    : Number(selectedPayslip.holidaysInMonth || 0);
-                  const weeklyOffs = isYearly
-                    ? (selectedPayslip.monthDataList || []).reduce((s: number, m: any) => s + countSundaysInMonth(m.month), 0)
-                    : countSundaysInMonth(selectedMonth);
-                  const workingDays = isYearly
-                    ? (selectedPayslip.monthDataList || []).reduce((s: number, m: any) => s + Number(m.workingDays || 0), 0)
-                    : Number(selectedPayslip.workingDays || 0);
-
-                  const presentDays = Number(selectedPayslip.stats?.daysPresent || 0);
-                  const halfDays = Number(selectedPayslip.stats?.daysHalf || 0);
-                  const absentDays = Number(selectedPayslip.stats?.daysAbsent || 0);
-                  const paidLeaveDays = Number(selectedPayslip.stats?.paidLeaveDays ?? selectedPayslip.stats?.daysLeave ?? 0);
-                  const unpaidLeaveDays = Number(selectedPayslip.stats?.unpaidLeaveDays || 0) + absentDays;
-                  const payableDays = Math.max(0, workingDays - unpaidLeaveDays - halfDays * 0.5);
-
-                  const rawJoinDate = selectedPayslip.joinDate || selectedPayslip.join_date || '';
-                  const formattedJoinDate = rawJoinDate ? formatDate(rawJoinDate, dateFormat) : '—';
-                  const orderedStaff = [...(staff || [])].sort((a: any, b: any) => {
-                    const jA = String(a?.joinDate || a?.join_date || '9999-99-99');
-                    const jB = String(b?.joinDate || b?.join_date || '9999-99-99');
-                    if (jA !== jB) return jA.localeCompare(jB);
-                    const nCmp = String(a?.name || '').localeCompare(String(b?.name || ''));
-                    if (nCmp !== 0) return nCmp;
-                    return String(a?.id || '').localeCompare(String(b?.id || ''));
-                  });
-                  const staffSeqIdx = orderedStaff.findIndex((s: any) => s?.id === selectedPayslip.id);
-                  const seqNum = String(staffSeqIdx >= 0 ? staffSeqIdx + 1 : 1).padStart(3, '0');
-                  const employeeCode = `ACH-${seqNum}`;
-                  const yearPart = isYearly ? String(selectedPayslip.fy || new Date().getFullYear()) : String(selectedMonth || '').slice(0, 4) || String(new Date().getFullYear());
-                  const monthPart = /^\d{4}-\d{2}$/.test(selectedMonth) ? selectedMonth.slice(5, 7) : '';
-                  const payslipNo = isYearly
-                    ? `ACH/FY-${selectedPayslip.year || yearPart}/${seqNum}`
-                    : `ACH/${yearPart}/${monthPart ? `${monthPart}/` : ''}${seqNum}`;
-
-                  const basicAmt = Number(selectedPayslip.basic || 0);
-                  const totalDed = Number(selectedPayslip.deductions || 0);
-                  const netAmt = Number(selectedPayslip.netPay || 0);
-                  const netWords = numberToWords(Math.max(0, Math.round(netAmt)));
-
-                  const paymentModeText =
-                    selectedPayslip.status === 'Paid'
-                      ? `Bank Transfer (${selectedPayslip.paymentAccount || 'Current'} Account)`
-                      : selectedPayslip.status === 'Partial'
-                      ? 'Bank Transfer (Partial Paid)'
-                      : 'Pending Payment';
-
-                  const dedRows = (selectedPayslip.deductionBreakdown || []).length > 0
-                    ? (selectedPayslip.deductionBreakdown || [])
-                        .map((item: any) => `
-                          <tr>
-                            <td>
-                              ${esc(item.title)}${item.dates ? ` <span class="muted">(${esc(item.dates)})</span>` : ''}
-                              ${item.reason ? `<div class="muted">${esc(item.reason)}</div>` : ''}
-                            </td>
-                            <td class="num">${item.amount !== undefined ? `${item.amount < 0 ? '-' : ''}${fmtMoney(Math.abs(item.amount))}` : '—'}</td>
-                          </tr>
-                        `)
-                        .join('')
-                    : totalDed > 0
-                    ? `<tr><td>Deductions${selectedPayslip.deductionReason ? ` <span class="muted">(${esc(selectedPayslip.deductionReason)})</span>` : ''}</td><td class="num">${fmtMoney(totalDed)}</td></tr>`
-                    : `<tr><td class="muted">No Deductions</td><td class="num">0.00</td></tr>`;
-
-                  const monthRows = isYearly
-                    ? (selectedPayslip.monthDataList || [])
-                        .map((m: any) => `
-                          <tr>
-                            <td>${esc(m.displayMonth || m.month)}</td>
-                            <td class="num">${fmtMoney(m.basic || 0)}</td>
-                            <td class="num">${fmtMoney(m.deductions || 0)}</td>
-                            <td class="num"><strong>${fmtMoney(m.netPay || 0)}</strong></td>
-                            <td>${esc(m.status)}</td>
-                          </tr>
-                        `)
-                        .join('')
-                    : '';
-
-                  const html = `<!doctype html><html><head><meta charset="utf-8" /><title>Salary Slip - ${esc(selectedPayslip.name)} (${esc(periodLabel)})</title>
-                    <style>
-                      @page { size: A4; margin: 16mm 14mm; }
-                      * { box-sizing: border-box; }
-                      body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #0f172a; margin: 0; padding: 24px 28px; max-width: 800px; margin-inline: auto; font-size: 13px; line-height: 1.45; }
-                      .top-bar { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 1.5px solid #cbd5e1; padding-bottom: 10px; }
-                      .brand-main { font-size: 28px; font-weight: 900; letter-spacing: 0.5px; line-height: 1; color: #0f172a; }
-                      .brand-sub { font-size: 12px; font-weight: 800; letter-spacing: 0.8px; color: #0f172a; margin-top: 5px; }
-                      .slip-title { font-size: 17px; font-weight: 900; letter-spacing: 0.5px; text-align: right; color: #0f172a; }
-                      .slip-period { font-size: 13px; color: #475569; text-align: right; margin-top: 4px; font-weight: 500; }
-                      .meta-line { font-size: 11px; color: #64748b; padding: 8px 0 14px; border-bottom: 1px solid #e2e8f0; margin-bottom: 16px; display: flex; justify-content: space-between; }
-                      .sec-title { font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.5px; color: #0f172a; margin: 16px 0 8px; }
-                      .info-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 28px; font-size: 12.5px; margin-bottom: 10px; }
-                      .info-row { display: flex; gap: 6px; }
-                      .info-lbl { color: #334155; }
-                      .info-val { color: #0f172a; font-weight: 600; }
-                      .att-box { background: #eef2f6; border-radius: 4px; padding: 12px 14px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px 18px; font-size: 12.5px; margin-bottom: 18px; }
-                      table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 12.5px; }
-                      th { background: #eef2f6; color: #0f172a; font-size: 11.5px; font-weight: 800; text-transform: uppercase; padding: 9px 12px; text-align: left; }
-                      td { padding: 9px 12px; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
-                      th.num, td.num { text-align: right; white-space: nowrap; }
-                      .total-row td { font-weight: 800; border-bottom: 1.5px solid #cbd5e1; color: #0f172a; }
-                      .muted { color: #64748b; font-size: 11px; }
-                      .net-box { background: #eef2f6; border-radius: 4px; padding: 14px 16px; margin-top: 18px; }
-                      .net-top { display: flex; justify-content: space-between; align-items: center; }
-                      .net-lbl { font-size: 13px; font-weight: 800; text-transform: uppercase; color: #0f172a; }
-                      .net-amt { font-size: 22px; font-weight: 900; color: #0f172a; }
-                      .net-words { font-size: 11.5px; color: #334155; margin-top: 8px; }
-                      .sign-row { display: flex; justify-content: space-between; align-items: flex-end; margin-top: 22px; font-size: 12px; }
-                      .sign-right { font-weight: 800; color: #0f172a; text-align: right; }
-                      .note-line { font-size: 11px; color: #64748b; margin-top: 12px; }
-                      .page-footer { margin-top: 32px; padding-top: 8px; border-top: 1px solid #cbd5e1; display: flex; justify-content: space-between; font-size: 11px; color: #64748b; }
-                      @media print { body { padding: 0; } }
-                    </style></head><body>
-                    <div class="top-bar">
-                      <div>
-                        <div class="brand-main">ALPHA</div>
-                        <div class="brand-sub">CREATIVE HUB</div>
-                      </div>
-                      <div>
-                        <div class="slip-title">${isYearly ? 'ANNUAL SALARY STATEMENT' : 'SALARY SLIP'}</div>
-                        <div class="slip-period">${esc(periodLabel)}</div>
-                      </div>
-                    </div>
-                    <div class="meta-line">
-                      <span>Payslip No. ${esc(payslipNo)}</span>
-                      <span>Status: <strong>${esc(selectedPayslip.status || 'Pending')}</strong></span>
-                    </div>
-
-                    <div class="sec-title">Employee Information</div>
-                    <div class="info-grid">
-                      <div class="info-row"><span class="info-lbl">Employee Name:</span><span class="info-val">${esc(selectedPayslip.name)}</span></div>
-                      <div class="info-row"><span class="info-lbl">Employee ID:</span><span class="info-val">${esc(employeeCode)}</span></div>
-                      <div class="info-row"><span class="info-lbl">Designation:</span><span class="info-val">${esc(selectedPayslip.role || 'Staff')}</span></div>
-                      <div class="info-row"><span class="info-lbl">Department:</span><span class="info-val">${esc(selectedPayslip.department || 'Creative')}</span></div>
-                      <div class="info-row"><span class="info-lbl">Joining Date:</span><span class="info-val">${esc(formattedJoinDate)}</span></div>
-                      <div class="info-row"><span class="info-lbl">Payment Status:</span><span class="info-val">${esc(selectedPayslip.status || 'Pending')}</span></div>
-                    </div>
-
-                    <div class="sec-title">Attendance Summary</div>
-                    <div class="att-box">
-                      <div>Calendar Days: <strong>${calendarDays}</strong></div>
-                      <div>Weekly Offs: <strong>${weeklyOffs}</strong></div>
-                      <div>Paid Holidays: <strong>${paidHolidays}</strong></div>
-                      <div>Working Days: <strong>${workingDays}</strong></div>
-                      <div>Present Days: <strong>${presentDays}${halfDays > 0 ? ` (+${halfDays} half)` : ''}</strong></div>
-                      <div>Paid Leave: <strong>${paidLeaveDays}</strong></div>
-                      <div>Unpaid Leave / Absent: <strong>${unpaidLeaveDays}</strong></div>
-                      <div>Payable Days: <strong>${payableDays}</strong></div>
-                    </div>
-
-                    <table>
-                      <thead><tr><th>Earnings</th><th class="num">Amount (INR)</th></tr></thead>
-                      <tbody>
-                        <tr><td>${isYearly ? 'Annual Basic Salary' : 'Monthly Salary'}</td><td class="num">${fmtMoney(basicAmt)}</td></tr>
-                        <tr class="total-row"><td>Total Earnings</td><td class="num">${fmtMoney(basicAmt)}</td></tr>
-                      </tbody>
-                    </table>
-
-                    <table>
-                      <thead><tr><th>Deductions</th><th class="num">Amount (INR)</th></tr></thead>
-                      <tbody>
-                        ${dedRows}
-                        <tr class="total-row"><td>Total Deductions</td><td class="num">${fmtMoney(totalDed)}</td></tr>
-                      </tbody>
-                    </table>
-
-                    <div class="net-box">
-                      <div class="net-top">
-                        <span class="net-lbl">Net Salary Payable</span>
-                        <span class="net-amt">₹${fmtMoney(netAmt)}</span>
-                      </div>
-                      <div class="net-words">Rupees ${esc(netWords)}.</div>
-                    </div>
-
-                    ${isYearly && monthRows ? `<div class="sec-title" style="margin-top:20px;">12-Month Breakdown</div><table><thead><tr><th>Month</th><th class="num">Basic</th><th class="num">Deductions</th><th class="num">Net Pay</th><th>Status</th></tr></thead><tbody>${monthRows}</tbody></table>` : ''}
-
-                    <div class="sign-row">
-                      <div>Payment Mode: ${esc(paymentModeText)}</div>
-                      <div class="sign-right">For Alpha Creative Hub | Authorized Signatory</div>
-                    </div>
-                    <div class="note-line">Confidential | System-generated salary slip.</div>
-
-                    <div class="page-footer">
-                      <span>Alpha Creative Hub | Surat, Gujarat</span>
-                      <span>www.alphacreativehub.com</span>
-                    </div>
-                  </body></html>`;
-                  printHtmlDocument(html, 'width=860,height=960');
                 }}
-                className="px-5 py-2.5 bg-primary hover:bg-primary/90 text-white rounded-xl text-sm font-bold shadow-lg shadow-primary/20 hover:shadow-xl hover:shadow-primary/30 transition-all hover:-translate-y-0.5 flex items-center gap-2 cursor-pointer"
+                className="px-5 py-2.5 bg-primary hover:bg-primary/90 disabled:opacity-60 text-white rounded-xl text-sm font-bold shadow-lg shadow-primary/20 hover:shadow-xl hover:shadow-primary/30 transition-all hover:-translate-y-0.5 flex items-center gap-2 cursor-pointer"
               >
-                <FileText className="w-4 h-4" /> Download / Print PDF
+                {isDownloadingSinglePayslip ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+                {isDownloadingSinglePayslip ? 'Generating PDF...' : 'Download PDF'}
               </button>
             </div>
           </div>

@@ -1,10 +1,10 @@
 import { useState, useMemo, useRef, useEffect } from 'react';
-import { Calendar, Search, CheckCircle, Check, X, User, Clock, History, AlertTriangle, Edit2, Plus, Trash2, Printer } from 'lucide-react';
+import { Calendar, Search, CheckCircle, Check, X, User, Clock, History, AlertTriangle, Edit2, Plus, Trash2, Download } from 'lucide-react';
 import { useData } from '../context/DataContext';
 import { useSettings } from '../context/SettingsContext';
 import { formatDate } from '../utils/dateFormatter';
 import { expandLeaveDates } from '../utils/leavePayrollUtils';
-import { printHtmlDocument } from '../utils/printHtml';
+import { downloadHtmlAsPdf } from '../utils/printHtml';
 import { SearchableSelect, sortSelectOptions } from './SearchableSelect';
 
 function parseHHMMToMinutes(raw?: string | null): number | null {
@@ -1179,7 +1179,7 @@ export function AttendancePage() {
                 {employeeHistory.emp && (
                   <button
                     type="button"
-                    onClick={() => {
+                    onClick={async () => {
                       const emp = employeeHistory.emp!;
                       const esc = (v: any) =>
                         String(v ?? '')
@@ -1286,12 +1286,12 @@ export function AttendancePage() {
                         </table>
                         </body></html>`;
 
-                      printHtmlDocument(html, 'width=960,height=920');
+                      await downloadHtmlAsPdf(html, `Attendance_${emp.name || 'Employee'}_${periodLabel}.pdf`);
                     }}
                     className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-sm transition-colors flex items-center gap-1.5 cursor-pointer"
                   >
-                    <Printer className="w-3.5 h-3.5" />
-                    Print / Export PDF
+                    <Download className="w-3.5 h-3.5" />
+                    Download PDF
                   </button>
                 )}
               </div>
