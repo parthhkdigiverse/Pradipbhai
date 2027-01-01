@@ -10,6 +10,44 @@ export function localDateStr(date?: Date | number): string {
   return `${year}-${month}-${day}`;
 }
 
+/** Returns YYYY-MM-DD in IST (Asia/Kolkata) regardless of PC timezone. */
+export function istDateStr(date?: Date | number): string {
+  const d = date !== undefined ? new Date(date) : new Date();
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(d);
+  const get = (type: string) => parts.find(p => p.type === type)?.value || '';
+  return `${get('year')}-${get('month')}-${get('day')}`;
+}
+
+/** Returns HH:MM (24-hour) in IST (Asia/Kolkata) regardless of PC timezone. */
+export function istTimeHHMM(date?: Date | number): string {
+  const d = date !== undefined ? new Date(date) : new Date();
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(d);
+  const get = (type: string) => parts.find(p => p.type === type)?.value || '00';
+  const hh = get('hour') === '24' ? '00' : get('hour');
+  return `${hh}:${get('minute')}`;
+}
+
+/** Parses YYYY-MM-DD + HH:MM in IST (+05:30) to epoch milliseconds. */
+export function parseIstDateTimeMs(dateStr: string, hhmm: string): number {
+  const d = String(dateStr || '').trim().slice(0, 10);
+  const m = String(hhmm || '').trim().match(/^(\d{1,2}):(\d{2})/);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || !m) return Date.now();
+  const hh = String(parseInt(m[1], 10)).padStart(2, '0');
+  const mm = String(parseInt(m[2], 10)).padStart(2, '0');
+  const ms = Date.parse(`${d}T${hh}:${mm}:00+05:30`);
+  return Number.isNaN(ms) ? Date.now() : ms;
+}
+
 /**
  * Returns YYYY-MM-DD for N days ago using LOCAL timezone.
  */

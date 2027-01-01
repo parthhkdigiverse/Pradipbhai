@@ -41,21 +41,10 @@ export function isResearchTaskEntry(taskText: string): boolean {
   return lower.startsWith('🔍 research') || lower.startsWith('research:');
 }
 
-const OUTDOOR_KEYWORDS = [
-  'courier',
-  'pickup',
-  'pick-up',
-  'drop-off',
-  'dropoff',
-  'outdoor',
-  'visit',
-  'delivery',
-  'field duty',
-  'out-of-office',
-  'site',
-  'bank',
-];
-const DESK_KEYWORDS = ['research', 'lead', 'analysis', 'design', 'admin', 'office'];
+const DESK_PATTERN =
+  /\b(?:research|lead|leads|analysis|design|designing|data\s*entry|admin|office|website|maintenance|update|print\s*work|composite|editing|seo|development)\b/i;
+const OUTDOOR_PATTERN =
+  /\b(?:courier|pickup|pick-up|drop-off|dropoff|outdoor|client\s*visit|site\s*visit|field\s*duty|out[- ]of[- ]office|delivery)\b|\bbank\s*(?:visit|work|deposit|errand)\b/i;
 
 export function isOutdoorFieldDuty(jobId?: string | null, fieldDuties?: any[]): boolean {
   if (!jobId) return false;
@@ -68,7 +57,7 @@ export function isOutdoorFieldDuty(jobId?: string | null, fieldDuties?: any[]): 
   }
   const duty = (fieldDuties || []).find((d: any) => d.id === jobId);
   if (!duty) return false;
-  const name = String(duty.name || '').trim().toLowerCase();
-  if (!name || DESK_KEYWORDS.some((kw) => name.includes(kw))) return false;
-  return OUTDOOR_KEYWORDS.some((kw) => name.includes(kw));
+  const name = String(duty.name || '').trim();
+  if (!name || DESK_PATTERN.test(name)) return false;
+  return OUTDOOR_PATTERN.test(name);
 }

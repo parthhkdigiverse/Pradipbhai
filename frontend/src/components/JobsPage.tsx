@@ -5,7 +5,7 @@ import { useSettings } from '../context/SettingsContext';
 import { useConfirm } from '../context/ConfirmContext';
 import { useToast } from '../context/ToastContext';
 import { formatDate, parseJobStartTimeMs, formatPrintDays, formatTimelineDiff } from '../utils/dateFormatter';
-import { localDateStr, compareJobsByCreatedAsc } from '../utils/dateUtils';
+import { istDateStr, istTimeHHMM, localDateStr, compareJobsByCreatedAsc } from '../utils/dateUtils';
 import { calculateLatePunchIn } from '../utils/attendanceUtils';
 import { SearchableSelect, sortSelectOptions } from './SearchableSelect';
 import { QuickAddClientModal } from './QuickAddClientModal';
@@ -1177,7 +1177,7 @@ export function JobsPage() {
     if (duration <= 0 && !trimmedDesc) return;
     const loggedStaffId = currentUser?.id || staff[0]?.id || '1';
     const loggedStaffName = currentUser?.name || staff.find(s => s.id === loggedStaffId)?.name || 'Unknown';
-    const todayStr = localDateStr(endTime);
+    const todayStr = istDateStr(endTime);
     try {
       await addWorkLog({
         staff_id: loggedStaffId,
@@ -1199,8 +1199,8 @@ export function JobsPage() {
   const ensurePunchedIn = async (startingJobId?: string, startTime?: number) => {
     if (currentUserRole === 'Admin') return;
     const now = startTime || Date.now();
-    const todayStr = localDateStr(now);
-    const checkInStr = new Date(now).toTimeString().slice(0, 5);
+    const todayStr = istDateStr(now);
+    const checkInStr = istTimeHHMM(now);
     const loggedStaffId = currentUser?.id || staff[0]?.id || '1';
     const loggedStaffName = currentUser?.name || staff.find(s => s.id === loggedStaffId)?.name || 'Unknown';
 
@@ -1349,7 +1349,7 @@ export function JobsPage() {
         }
         if (isResearchActivity(activeJobTracker.jobId, fieldDuties) && trimmedResearchNote) {
           try {
-            const todayStr = localDateStr(now);
+            const todayStr = istDateStr(now);
             const addedHours = elapsed > 0 ? (Number((elapsed / 3600).toFixed(1)) || 0.1) : 0;
             const taskEntry = formatResearchDailyTask(trimmedResearchNote, prevTitle);
             const existingProg = (dailyProgressRecords || []).find(
@@ -1424,8 +1424,14 @@ export function JobsPage() {
 
   const clearPunchJobFromAttendance = async (targetJobId: string, now: number) => {
     const loggedStaffId = currentUser?.id || staff[0]?.id || '1';
-    const todayStr = localDateStr(now);
-    const existingAtt = attendance.find(a => (a.staffId || a.staff_id) === loggedStaffId && a.date === todayStr);
+    const todayStr = istDateStr(now);
+    const myAtts = attendance.filter(a => (a.staffId || a.staff_id) === loggedStaffId);
+    const existingAtt =
+      myAtts.find(a => a.date === todayStr && Array.isArray(a.punches) && a.punches.some((p: any) => !p.out)) ||
+      [...myAtts]
+        .filter(a => Array.isArray(a.punches) && a.punches.some((p: any) => !p.out))
+        .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')))[0] ||
+      myAtts.find(a => a.date === todayStr);
     if (existingAtt && Array.isArray(existingAtt.punches)) {
       const hasMatchingPunch = existingAtt.punches.some((p: any) => !p.out && p.jobId === targetJobId);
       if (hasMatchingPunch) {
@@ -1665,8 +1671,14 @@ export function JobsPage() {
 
     // 2. Clear active punch jobId in attendance
     const loggedStaffId = currentUser?.id || staff[0]?.id || '1';
-    const todayStr = localDateStr(now);
-    const existingAtt = attendance.find(a => (a.staffId || a.staff_id) === loggedStaffId && a.date === todayStr);
+    const todayStr = istDateStr(now);
+    const myAtts = attendance.filter(a => (a.staffId || a.staff_id) === loggedStaffId);
+    const existingAtt =
+      myAtts.find(a => a.date === todayStr && Array.isArray(a.punches) && a.punches.some((p: any) => !p.out)) ||
+      [...myAtts]
+        .filter(a => Array.isArray(a.punches) && a.punches.some((p: any) => !p.out))
+        .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')))[0] ||
+      myAtts.find(a => a.date === todayStr);
     if (existingAtt && existingAtt.punches) {
       const updatedPunches = existingAtt.punches.map((p: any) => {
         if (!p.out) return { ...p, jobId: null, jobStartedAt: null };

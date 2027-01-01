@@ -3,7 +3,7 @@ import { useData, isPrintingJob } from '../context/DataContext';
 import { useSettings } from '../context/SettingsContext';
 import { Calendar, Clock, Briefcase, User, Filter, X, RefreshCw, ChevronRight } from 'lucide-react';
 import { Pagination } from './Pagination';
-import { localDateStr } from '../utils/dateUtils';
+import { istDateStr } from '../utils/dateUtils';
 import { formatDate, parseJobStartTimeMs } from '../utils/dateFormatter';
 import { resolveActivityTitle } from '../utils/researchActivity';
 
@@ -88,7 +88,7 @@ export function WorkLogsPage() {
 
   // Build live active sessions from current user tracker, open attendance punches, and In-Progress jobs
   const liveSessions = useMemo(() => {
-    const todayStr = localDateStr();
+    const todayStr = istDateStr();
     const sessions: any[] = [];
     const seenStaffIds = new Set<string>();
     const seenJobIds = new Set<string>();
@@ -106,7 +106,7 @@ export function WorkLogsPage() {
         staff_name: myName,
         jobId,
         jobTitle: resolveTaskTitle(jobId, currentUserRole),
-        date: localDateStr(startMs),
+        date: istDateStr(startMs),
         startTime: startMs,
         endTime: null,
         isLive: true,
@@ -170,7 +170,7 @@ export function WorkLogsPage() {
 
       const startMs = parseJobStartTimeMs(j.startedAt);
       if (!startMs) return;
-      const startDateStr = localDateStr(startMs);
+      const startDateStr = istDateStr(startMs);
       if (startDateStr !== todayStr) return;
       const staffObj = sId ? staff.find((s: any) => s.id === sId) : null;
       const sName = staffObj?.name || j.assignedTo || j.assigned_to || 'Staff Member';

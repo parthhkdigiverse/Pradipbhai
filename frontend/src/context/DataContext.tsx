@@ -1,9 +1,9 @@
 import { createContext, useContext, useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import type { ReactNode } from 'react';
 import { useSettings } from './SettingsContext';
-import { localDateStr, compareJobsByCreatedAsc, compareInvoicesByCreatedAsc } from '../utils/dateUtils';
+import { istDateStr, parseIstDateTimeMs, compareJobsByCreatedAsc, compareInvoicesByCreatedAsc } from '../utils/dateUtils';
 import { parseJobStartTimeMs } from '../utils/dateFormatter';
-import { RESEARCH_ACTIVITY_ID, RESEARCH_ACTIVITY_TITLE } from '../utils/researchActivity';
+import { RESEARCH_ACTIVITY_ID } from '../utils/researchActivity';
 
 const API_BASE_URL = '/api';
 
@@ -405,7 +405,7 @@ interface DataContextType {
   isPunchInModalOpen: boolean;
   setIsPunchInModalOpen: React.Dispatch<React.SetStateAction<boolean>>;
   openPunchInModal: () => void;
-  performAutoPunchOut: (overrideEndTime?: number) => Promise<void>;
+  performAutoPunchOut: (overrideEndTime?: number, reason?: string) => Promise<{ ok: boolean; alreadyClosed?: boolean; error?: string }>;
     reportActivityHeartbeat: (idleSec?: number) => Promise<void>;
   refreshApiData: () => Promise<void>;
   accessRestrictions: {
@@ -1618,18 +1618,21 @@ export function DataProvider({ children }: { children: ReactNode }) {
     }
     if (!attendance || attendance.length === 0) return;
     const loggedStaffId = currentUser?.id || staff[0]?.id || '1';
-    const todayStr = localDateStr();
-    const todayAtt = attendance.find(a => (a.staffId || a.staff_id) === loggedStaffId && a.date === todayStr);
+    const todayStr = istDateStr();
+    const myAttList = attendance.filter(a => (a.staffId || a.staff_id) === loggedStaffId);
+    const openAtt =
+      myAttList.find(a => a.date === todayStr && Array.isArray(a.punches) && a.punches.some((p: any) => !p.out)) ||
+      [...myAttList]
+        .filter(a => Array.isArray(a.punches) && a.punches.some((p: any) => !p.out))
+        .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')))[0];
+    const todayAtt = openAtt || myAttList.find(a => a.date === todayStr);
 
     if (todayAtt && todayAtt.punches && todayAtt.punches.length > 0) {
       const activePunch = todayAtt.punches.find((p: any) => !p.out);
       if (activePunch) {
         setIsPunchedIn(prev => prev ? prev : true);
         if (activePunch.in) {
-          const [h, m] = activePunch.in.split(':');
-          const pDate = new Date();
-          pDate.setHours(parseInt(h) || 0, parseInt(m) || 0, 0, 0);
-          const calculatedTime = pDate.getTime();
+          const calculatedTime = parseIstDateTimeMs(todayAtt.date || todayStr, activePunch.in);
           setPunchInTime(prev => prev === calculatedTime ? prev : calculatedTime);
         }
 
@@ -1645,10 +1648,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
               if (ms) jobStartTime = ms;
             }
             if (!jobStartTime && activePunch.in) {
-              const [h, m] = activePunch.in.split(':');
-              const pDate = new Date();
-              pDate.setHours(parseInt(h) || 0, parseInt(m) || 0, 0, 0);
-              jobStartTime = pDate.getTime();
+              jobStartTime = parseIstDateTimeMs(todayAtt.date || todayStr, activePunch.in);
             }
             if (jobStartTime) {
               setActiveJobTracker({ jobId: activePunch.jobId, startTime: jobStartTime });
@@ -2128,7 +2128,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
   const syncDailyProgressForTask = async (staffName: string, role: string, taskTitle: string, hoursAdded = 0) => {
     if (!staffName || !taskTitle) return;
-    const todayStr = localDateStr();
+    const todayStr = istDateStr();
     const existingProg = (dailyProgressRecords || []).find((p: any) => 
       ((p.employeeName || p.employee_name || '')?.toLowerCase() === staffName.toLowerCase()) && p.date === todayStr
     );
@@ -2884,102 +2884,34 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
   const isAutoPunchingOutLockRef = useRef<boolean>(false);
 
-  const performAutoPunchOut = async (overrideEndTime?: number) => {
-    if (!isPunchedIn || isAutoPunchingOutLockRef.current) return;
+  const performAutoPunchOut = async (
+    overrideEndTime?: number,
+    reason: string = 'inactivity_timeout'
+  ): Promise<{ ok: boolean; alreadyClosed?: boolean; error?: string }> => {
+    if (!isPunchedIn && !activeJobTracker) return { ok: true, alreadyClosed: true };
+    if (isAutoPunchingOutLockRef.current) return { ok: false, error: 'Punch-out already in progress.' };
     isAutoPunchingOutLockRef.current = true;
-    const capturedPunchInTime = punchInTime;
-    const capturedTracker = activeJobTracker;
-    setIsPunchedIn(false);
-    setPunchInTime(null);
-    if (capturedTracker) setActiveJobTracker(null);
     try {
       const nowMs = Date.now();
-      const sessionStartTime = capturedTracker?.startTime || capturedPunchInTime || nowMs;
+      const sessionStartTime = activeJobTracker?.startTime || punchInTime || nowMs;
       const endTime = overrideEndTime
         ? Math.max(sessionStartTime, Math.min(nowMs, overrideEndTime))
         : nowMs;
-      const sessionDuration = Math.max(0, Math.floor((endTime - sessionStartTime) / 1000));
 
-      let finalJobId = 'N/A';
-      let finalJobTitle = 'N/A';
-
-      if (capturedTracker) {
-        finalJobId = capturedTracker.jobId;
-        const job = jobs.find(j => j.id === finalJobId);
-        if (job) {
-          finalJobTitle = job.title;
-          await updateJob(finalJobId, { trackedTime: (job.trackedTime || 0) + sessionDuration, status: 'Pending', startedAt: null });
-        } else if (finalJobId === RESEARCH_ACTIVITY_ID) {
-          finalJobTitle = RESEARCH_ACTIVITY_TITLE;
-        } else if (finalJobId.startsWith('activity-') || finalJobId.startsWith('fd-')) {
-          const duty = (fieldDuties || []).find(d => d.id === finalJobId);
-          if (duty) finalJobTitle = duty.name;
-          else if (finalJobId === 'activity-courier-drop') finalJobTitle = '📦 Courier Drop-off';
-          else if (finalJobId === 'activity-courier-collect') finalJobTitle = '📦 Courier Collection / Pickup';
-          else if (finalJobId === 'activity-outdoor-visit') finalJobTitle = '🚗 Client Visit / Outdoor Duty';
-          else finalJobTitle = 'Field Duty';
-        } else {
-          finalJobTitle = 'General Work';
-        }
-      } else if (currentUserRole === 'Manager') {
-        finalJobId = 'manager-shift';
-        finalJobTitle = 'Management & Supervision';
-      }
-
-      const loggedStaffId = currentUser?.id || staff[0]?.id || '1';
-      const loggedStaffName = currentUser?.name || staff.find(s => s.id === loggedStaffId)?.name || 'Unknown';
-
-      const todayStr = localDateStr(endTime);
-      const checkOutStr = new Date(endTime).toTimeString().slice(0, 5);
-      const checkInStr = capturedPunchInTime ? new Date(capturedPunchInTime).toTimeString().slice(0, 5) : checkOutStr;
-
-      await addWorkLog({
-        staff_id: loggedStaffId,
-        staff_name: loggedStaffName,
-        job_id: finalJobId,
-        job_title: finalJobTitle,
-        date: todayStr,
-        start_time: sessionStartTime,
-        end_time: endTime,
-        duration: sessionDuration,
-        hours: sessionDuration / 3600
+      const res = await apiFetch(`${API_BASE_URL}/attendance/auto-punch-out`, {
+        method: 'POST',
+        body: JSON.stringify({ end_time_ms: endTime, reason }),
       });
 
-      const newPunchSession = { in: checkInStr, out: checkOutStr, jobId: null, jobStartedAt: null };
-      const existingRecord = attendance.find(a => (a.staffId || a.staff_id) === loggedStaffId && a.date === todayStr);
-
-      if (existingRecord) {
-        const existingPunches = existingRecord.punches || [];
-        let hasClosedActive = false;
-        const newPunches = existingPunches.map((p: any) => {
-          if (!p.out) {
-            hasClosedActive = true;
-            return { ...p, out: checkOutStr, jobId: null, jobStartedAt: null };
-          }
-          return p;
-        });
-        if (!hasClosedActive) {
-          newPunches.push(newPunchSession);
-        }
-        await updateAttendance(existingRecord.id, {
-          status: 'Present',
-          check_in: existingRecord.checkIn || existingRecord.check_in || checkInStr,
-          check_out: checkOutStr,
-          punches: newPunches,
-          is_punch: true
-        });
-      } else {
-        await addAttendance({
-          staff_id: loggedStaffId,
-          staff_name: loggedStaffName,
-          date: todayStr,
-          status: 'Present',
-          check_in: checkInStr,
-          check_out: checkOutStr,
-          punches: [newPunchSession],
-          is_punch: true
-        });
-      }
+      setIsPunchedIn(false);
+      setPunchInTime(null);
+      setActiveJobTracker(null);
+      void refreshApiData();
+      return { ok: true, alreadyClosed: Boolean(res?.already_closed) };
+    } catch (err: any) {
+      const msg = err?.message || 'Unable to reach server to complete auto punch-out.';
+      console.error('performAutoPunchOut failed:', err);
+      return { ok: false, error: msg };
     } finally {
       isAutoPunchingOutLockRef.current = false;
     }

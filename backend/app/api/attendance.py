@@ -9,6 +9,7 @@ from pymongo.asynchronous.database import AsyncDatabase
 
 from app.database import (
     COLL_ATTENDANCE,
+    COLL_FIELD_DUTIES,
     COLL_HOLIDAYS,
     COLL_LEAVE_REQUESTS,
     COLL_PAYROLL,
@@ -16,6 +17,7 @@ from app.database import (
     COLL_WORKING_SUNDAYS,
     get_db,
 )
+from app.sync_state import bump_sync_version
 from app.db_utils import (
     ci_exact_regex,
     delete_doc,
@@ -26,12 +28,16 @@ from app.db_utils import (
     update_doc,
     utc_now,
 )
-from app.inactivity import mark_staff_active
+from app.inactivity import (
+    acquire_sweep_or_punch_lock,
+    close_open_attendance_session,
+    mark_staff_active,
+    release_sweep_or_punch_lock,
+)
 from app.schemas.attendance import AttendanceCreate, AttendanceUpdate, AttendanceOut
 from app.cache import get_cache, set_cache, invalidate_cache
 from app.api.deps import (
     get_current_user,
-    get_current_user_id_from_jwt,
     check_any_permission,
     is_admin_or_manager,
     is_admin_user,
@@ -414,14 +420,127 @@ class HeartbeatPayload(BaseModel):
     idle_sec: Optional[float] = None
 
 
+class AutoPunchOutPayload(BaseModel):
+    end_time_ms: Optional[float] = None
+    reason: Optional[str] = "inactivity_timeout"
+
+
 @router.post("/heartbeat")
 async def record_activity_heartbeat(
     payload: Optional[HeartbeatPayload] = None,
-    current_user_id: str = Depends(get_current_user_id_from_jwt),
+    current_user: Staff = Depends(get_current_user),
 ):
+    if is_admin_user(current_user):
+        return {"status": "ok"}
     idle_val = payload.idle_sec if payload else None
-    await mark_staff_active(str(current_user_id), idle_sec=idle_val, from_heartbeat=True)
+    await mark_staff_active(str(current_user.id), idle_sec=idle_val, from_heartbeat=True)
     return {"status": "ok"}
+
+
+@router.post("/auto-punch-out")
+async def client_auto_punch_out(
+    payload: Optional[AutoPunchOutPayload] = None,
+    db: AsyncDatabase = Depends(get_db),
+    current_user: Staff = Depends(get_current_user),
+):
+    """
+    Atomically close the caller's open attendance session, pause any active job,
+    record one deduplicated WorkLog, and sync Daily Progress. Safe against races
+    with the server sweep via per-staff advisory locking.
+    """
+    staff_id = str(current_user.id)
+    reason = (payload.reason if payload and payload.reason else "inactivity_timeout").strip()
+    desc_map = {
+        "inactivity_timeout": "Auto punch-out (inactivity timeout)",
+        "max_hours_limit": "Auto punch-out (exceeded consecutive hours limit)",
+        "end_time_restriction": "Auto punch-out (shift end time restriction)",
+    }
+    worklog_desc = desc_map.get(reason, "Auto punch-out (inactivity timeout)")
+
+    now_sec = time.time()
+    end_ts = now_sec
+    if payload and payload.end_time_ms is not None:
+        try:
+            candidate = float(payload.end_time_ms) / 1000.0
+            if 0 < candidate <= now_sec + 60.0:
+                end_ts = min(now_sec, candidate)
+        except (TypeError, ValueError):
+            end_ts = now_sec
+
+    emp_lock_r, emp_lock_f = await acquire_sweep_or_punch_lock(staff_id)
+    if emp_lock_r is None and emp_lock_f is None:
+        # Another punch-out / sweep for this staff is running right now; wait briefly or return idempotently
+        await asyncio.sleep(0.5)
+
+    try:
+        open_atts = await find_all_docs(
+            db,
+            COLL_ATTENDANCE,
+            {
+                "staff_id": staff_id,
+                "status": {"$nin": ["Absent", "Leave", "Holiday"]},
+                "punches": {"$elemMatch": {"$or": [{"out": ""}, {"out": None}, {"out": {"$exists": False}}]}},
+            },
+            entity="attendance",
+        )
+        if not open_atts:
+            return {"status": "ok", "closed": False, "already_closed": True, "check_out": None}
+
+        all_field_duties = await find_all_docs(db, COLL_FIELD_DUTIES, entity="field duties")
+        field_duties_map: Dict[str, dict] = {
+            str(fd["id"]): fd for fd in all_field_duties if isinstance(fd, dict) and fd.get("id")
+        }
+        emp_doc = await find_one_doc(db, COLL_STAFF, {"id": staff_id}, entity="staff") or {
+            "id": staff_id,
+            "name": getattr(current_user, "name", ""),
+            "role": getattr(current_user, "role", "Employee"),
+        }
+
+        closed_any = False
+        jobs_updated = False
+        dp_updated = False
+        last_check_out = None
+        open_atts.sort(key=lambda a: str(a.get("date") or ""), reverse=True)
+        for att in open_atts:
+            res = await close_open_attendance_session(
+                db,
+                att,
+                emp_doc,
+                end_ts=end_ts,
+                worklog_description=worklog_desc,
+                field_duties_map=field_duties_map,
+            )
+            if res["closed"]:
+                closed_any = True
+                last_check_out = res["check_out"]
+            if res["jobs_updated"]:
+                jobs_updated = True
+            if res["dp_updated"]:
+                dp_updated = True
+
+        if closed_any:
+            await invalidate_cache(CACHE_KEY_ATT)
+            new_ver = bump_sync_version("attendance")
+            if jobs_updated:
+                await invalidate_cache("cache:jobs")
+                new_ver = bump_sync_version("jobs")
+            if dp_updated:
+                await invalidate_cache("cache:daily_progress")
+                new_ver = bump_sync_version("daily_progress")
+            try:
+                from app.api.chat import manager
+                await manager.broadcast({"type": "data_sync", "version": new_ver, "module": "attendance"})
+            except Exception:
+                pass
+
+        return {
+            "status": "ok",
+            "closed": closed_any,
+            "already_closed": not closed_any,
+            "check_out": last_check_out,
+        }
+    finally:
+        await release_sweep_or_punch_lock(emp_lock_r, emp_lock_f)
 
 
 @router.delete("/{att_id}", status_code=status.HTTP_204_NO_CONTENT)

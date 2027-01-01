@@ -7,7 +7,7 @@ import { calculateLatePunchIn } from '../utils/attendanceUtils';
 import { formatDate } from '../utils/dateFormatter';
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { localDateStr } from '../utils/dateUtils';
+import { istDateStr, istTimeHHMM } from '../utils/dateUtils';
 import { ResearchNotesModal } from './ResearchNotesModal';
 import {
   RESEARCH_ACTIVITY_ID,
@@ -176,7 +176,7 @@ export function Header({
     }
 
     // 2. Today's Attendance / Late check
-    const todayStr = localDateStr();
+    const todayStr = istDateStr();
     const myAttToday = attendance.find((a: any) => 
       ((a.staffId || a.staff_id) === userStaffId || (a.staffName || a.staff_name) === userStaffName) && 
       a.date === todayStr
@@ -480,9 +480,9 @@ export function Header({
       const loggedStaffName = currentUser?.name || staff.find(s => s.id === loggedStaffId)?.name || 'Unknown';
 
       // Save only the current job/shift session to Work Logs (switched jobs were already logged on switch)
-      const todayStr = localDateStr(endTime);
-      const checkOutStr = new Date(endTime).toTimeString().slice(0, 5);
-      const checkInStr = punchInTime ? new Date(punchInTime).toTimeString().slice(0, 5) : checkOutStr;
+      const todayStr = istDateStr(endTime);
+      const checkOutStr = istTimeHHMM(endTime);
+      const checkInStr = punchInTime ? istTimeHHMM(punchInTime) : checkOutStr;
 
       if ((sessionDuration > 0 || (endedResearch && trimmedResearchNote)) && finalJobId !== 'N/A') {
         await addWorkLog({
@@ -499,31 +499,65 @@ export function Header({
         });
       }
 
-      // Save attendance check-out to DB via API and clear job binding from closed punch
-      const newPunchSession = { in: checkInStr, out: checkOutStr, jobId: null, jobStartedAt: null };
-      const existingRecord = attendance.find(a => (a.staffId || a.staff_id) === loggedStaffId && a.date === todayStr);
+      // Save attendance check-out to DB via API (looking up open punch across today or yesterday if overnight)
+      const myAtts = attendance.filter(a => (a.staffId || a.staff_id) === loggedStaffId);
+      const openRecord =
+        myAtts.find(a => a.date === todayStr && Array.isArray(a.punches) && a.punches.some((p: any) => !p.out)) ||
+        [...myAtts]
+          .filter(a => Array.isArray(a.punches) && a.punches.some((p: any) => !p.out))
+          .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')))[0];
+      const existingRecord = openRecord || myAtts.find(a => a.date === todayStr);
 
       try {
         if (existingRecord) {
           const existingPunches = existingRecord.punches || [];
+          const recDate = String(existingRecord.date || todayStr).slice(0, 10);
+          const crossedMidnight = recDate < todayStr;
+          const closeTimeOnRec = crossedMidnight ? '23:59' : checkOutStr;
+
           let hasClosedActive = false;
           const newPunches = existingPunches.map((p: any) => {
             if (!p.out) {
               hasClosedActive = true;
-              return { ...p, out: checkOutStr, jobId: null, jobStartedAt: null };
+              return { ...p, out: closeTimeOnRec, jobId: null, jobStartedAt: null };
             }
             return p;
           });
-          if (!hasClosedActive) {
-            newPunches.push(newPunchSession);
+          if (!hasClosedActive && !crossedMidnight) {
+            newPunches.push({ in: checkInStr, out: checkOutStr, jobId: null, jobStartedAt: null });
           }
           await updateAttendance(existingRecord.id, {
             status: 'Present',
             check_in: existingRecord.checkIn || existingRecord.check_in || checkInStr,
-            check_out: checkOutStr,
+            check_out: closeTimeOnRec,
             punches: newPunches,
             is_punch: true
           });
+
+          if (crossedMidnight && checkOutStr !== '00:00') {
+            const todayRec = myAtts.find(a => a.date === todayStr);
+            const contPunch = { in: '00:00', out: checkOutStr, jobId: null, jobStartedAt: null };
+            if (todayRec) {
+              await updateAttendance(todayRec.id, {
+                status: 'Present',
+                check_in: todayRec.checkIn || todayRec.check_in || '00:00',
+                check_out: checkOutStr,
+                punches: [contPunch, ...(todayRec.punches || [])],
+                is_punch: true
+              });
+            } else {
+              await addAttendance({
+                staff_id: loggedStaffId,
+                staff_name: loggedStaffName,
+                date: todayStr,
+                status: 'Present',
+                check_in: '00:00',
+                check_out: checkOutStr,
+                punches: [contPunch],
+                is_punch: true
+              });
+            }
+          }
         } else {
           await addAttendance({
             staff_id: loggedStaffId,
@@ -532,7 +566,7 @@ export function Header({
             status: 'Present',
             check_in: checkInStr,
             check_out: checkOutStr,
-            punches: [newPunchSession],
+            punches: [{ in: checkInStr, out: checkOutStr, jobId: null, jobStartedAt: null }],
             is_punch: true
           });
         }
@@ -565,8 +599,8 @@ export function Header({
     const now = Date.now();
     const loggedStaffId = currentUser?.id || staff[0]?.id || '1';
     const loggedStaffName = currentUser?.name || staff.find(s => s.id === loggedStaffId)?.name || 'Unknown';
-    const todayStr = localDateStr(now);
-    const checkInStr = new Date(now).toTimeString().slice(0, 5);
+    const todayStr = istDateStr(now);
+    const checkInStr = istTimeHHMM(now);
     const existingRecord = attendance.find(a => (a.staffId || a.staff_id) === loggedStaffId && a.date === todayStr);
 
     try {
@@ -724,8 +758,8 @@ export function Header({
     const loggedStaffName = currentUser?.name || staff.find(s => s.id === loggedStaffId)?.name || 'Unknown';
 
     // Save attendance check-in to DB via API BEFORE marking user punched in
-    const todayStr = localDateStr(now);
-    const checkInStr = new Date(now).toTimeString().slice(0, 5);
+    const todayStr = istDateStr(now);
+    const checkInStr = istTimeHHMM(now);
     const existingRecord = attendance.find(a => (a.staffId || a.staff_id) === loggedStaffId && a.date === todayStr);
 
     let lateCalcToAlert: { note: string; lateMins: number; penalty: number; action: string } | null = null;
@@ -839,7 +873,7 @@ export function Header({
       const prevJob = jobs.find(j => j.id === activeJobTracker.jobId);
       const loggedStaffId = currentUser?.id || staff[0]?.id || '1';
       const loggedStaffName = currentUser?.name || staff.find(s => s.id === loggedStaffId)?.name || 'Unknown';
-      const todayStr = localDateStr(now);
+      const todayStr = istDateStr(now);
 
       if (prevJob) {
         await updateJob(activeJobTracker.jobId, {
@@ -900,10 +934,16 @@ export function Header({
       await updateJob(selectedJobId, { status: 'Progress', startedAt: new Date(now).toISOString() });
     }
 
-    // Update active punch jobId for restoration on refresh
+    // Update active punch jobId for restoration on refresh (supporting overnight shifts)
     const loggedStaffIdForSwitch = currentUser?.id || staff[0]?.id || '1';
-    const todayStrForSwitch = localDateStr(now);
-    const existingAtt = attendance.find(a => (a.staffId || a.staff_id) === loggedStaffIdForSwitch && a.date === todayStrForSwitch);
+    const todayStrForSwitch = istDateStr(now);
+    const myAttsForSwitch = attendance.filter(a => (a.staffId || a.staff_id) === loggedStaffIdForSwitch);
+    const existingAtt =
+      myAttsForSwitch.find(a => a.date === todayStrForSwitch && Array.isArray(a.punches) && a.punches.some((p: any) => !p.out)) ||
+      [...myAttsForSwitch]
+        .filter(a => Array.isArray(a.punches) && a.punches.some((p: any) => !p.out))
+        .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')))[0] ||
+      myAttsForSwitch.find(a => a.date === todayStrForSwitch);
     if (existingAtt && existingAtt.punches) {
       const updatedPunches = existingAtt.punches.map((p: any) => {
         if (!p.out) return { ...p, jobId: selectedJobId, jobStartedAt: now };

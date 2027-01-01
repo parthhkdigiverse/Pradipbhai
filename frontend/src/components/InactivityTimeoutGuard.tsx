@@ -14,10 +14,12 @@ import {
 const WARNING_COUNTDOWN_SECONDS = 60;
 
 export function InactivityTimeoutGuard() {
-  const { inactivityTimeoutEnabled, inactivityTimeoutMinutes } = useSettings();
-  const { isPunchedIn, activeJobTracker, performAutoPunchOut, reportActivityHeartbeat, currentUserRole, fieldDuties, openPunchInModal, accessRestrictions } = useData();
+  const { inactivityTimeoutEnabled, inactivityTimeoutMinutes, autoPunchOut, autoPunchOutHoursLimit } = useSettings();
+  const { isPunchedIn, punchInTime, activeJobTracker, performAutoPunchOut, reportActivityHeartbeat, currentUserRole, fieldDuties, openPunchInModal, accessRestrictions } = useData();
   const [showWarning, setShowWarning] = useState(false);
   const [showPunchOutNotice, setShowPunchOutNotice] = useState(false);
+  const [punchOutNoticeReason, setPunchOutNoticeReason] = useState<string>('inactivity_timeout');
+  const [punchOutError, setPunchOutError] = useState<string | null>(null);
   const [secondsRemaining, setSecondsRemaining] = useState(WARNING_COUNTDOWN_SECONDS);
   
   const lastActiveRef = useRef<number>(Date.now());
@@ -38,7 +40,7 @@ export function InactivityTimeoutGuard() {
 
   const isFieldDutyActive = isPunchedIn && isOutdoorFieldDuty(activeJobTracker?.jobId, fieldDuties);
 
-  const handleAutoPunchOut = useCallback(async (useCurrentTime: boolean = false) => {
+  const handleAutoPunchOut = useCallback(async (useCurrentTime: boolean = false, reason: string = 'inactivity_timeout') => {
     if (isAutoPunchingOutRef.current) return;
     isAutoPunchingOutRef.current = true;
     try {
@@ -47,14 +49,6 @@ export function InactivityTimeoutGuard() {
       } catch {}
       setShowWarning(false);
       warningActiveRef.current = false;
-      setShowPunchOutNotice(true);
-
-      try {
-        (window as any).electronAPI?.showNotification?.({
-          title: '⏰ Inactivity Punch-Out',
-          body: `You were automatically punched out due to ${inactivityTimeoutMinutes}m of inactivity. Your login session is still active.`
-        });
-      } catch {}
 
       if (isPunchedIn || activeJobTracker) {
         const now = Date.now();
@@ -64,16 +58,32 @@ export function InactivityTimeoutGuard() {
           : (typeof idleSec === 'number' && idleSec > 0
               ? Math.min(now, now - idleSec * 1000)
               : Math.min(now, lastActiveRef.current));
-        try {
-          await performAutoPunchOut(effectiveEndTime);
-        } catch (e) {
-          console.error('Failed auto punch out on inactivity timeout:', e);
+        const res = await performAutoPunchOut(effectiveEndTime, reason);
+        if (!res.ok) {
+          setPunchOutNoticeReason(reason);
+          setPunchOutError(res.error || 'Failed to save punch-out to server.');
+          setShowPunchOutNotice(true);
+          return;
         }
       }
+
+      setPunchOutError(null);
+      setPunchOutNoticeReason(reason);
+      setShowPunchOutNotice(true);
+
+      try {
+        const bodyText = reason === 'max_hours_limit'
+          ? `You were automatically punched out after reaching the ${autoPunchOutHoursLimit}h consecutive work limit. Your login session is still active.`
+          : `You were automatically punched out due to ${inactivityTimeoutMinutes}m of inactivity. Your login session is still active.`;
+        (window as any).electronAPI?.showNotification?.({
+          title: reason === 'max_hours_limit' ? '⏰ Max Shift Hours Punch-Out' : '⏰ Inactivity Punch-Out',
+          body: bodyText
+        });
+      } catch {}
     } finally {
       isAutoPunchingOutRef.current = false;
     }
-  }, [inactivityTimeoutMinutes, isPunchedIn, activeJobTracker, performAutoPunchOut]);
+  }, [inactivityTimeoutMinutes, autoPunchOutHoursLimit, isPunchedIn, activeJobTracker, performAutoPunchOut]);
 
   const handleAutoPunchOutRef = useRef(handleAutoPunchOut);
   useEffect(() => {
@@ -271,8 +281,8 @@ export function InactivityTimeoutGuard() {
     };
   }, [inactivityTimeoutEnabled, isAdmin]);
 
-  // Listen to system-wide idle updates pushed from Electron main process
-  // This detects keyboard typing & mouse clicks across the ENTIRE OS even when the CRM app is minimized!
+  // Do NOT auto-dismiss the warning modal on passive mouse movement (otherwise "Punch Out Now" is unclickable).
+  // Require explicit click on "Stay Punched In" or "Punch Out Now".
   useEffect(() => {
     const electronAPI = (window as any).electronAPI;
     if (!electronAPI || typeof electronAPI.onSystemIdle !== 'function') return;
@@ -280,17 +290,8 @@ export function InactivityTimeoutGuard() {
     const unsubscribe = electronAPI.onSystemIdle((idleSec: number) => {
       if (typeof idleSec === 'number' && !isNaN(idleSec) && idleSec >= 0) {
         latestSystemIdleSecRef.current = idleSec;
-        // If user was active recently on the OS (keyboard or mouse input within 2 seconds)
-        if (idleSec < 2) {
+        if (idleSec < 2 && !warningActiveRef.current) {
           lastActiveRef.current = Date.now();
-          if (warningActiveRef.current) {
-            warningActiveRef.current = false;
-            setShowWarning(false);
-            setSecondsRemaining(WARNING_COUNTDOWN_SECONDS);
-            try {
-              electronAPI.inactivityWarningCleared?.();
-            } catch {}
-          }
         }
       }
     });
@@ -343,7 +344,7 @@ export function InactivityTimeoutGuard() {
         isAutoLoggingOutRef.current = true;
         if (isPunchedIn) {
           try {
-            await performAutoPunchOut();
+            await performAutoPunchOut(undefined, 'end_time_restriction');
           } catch {}
         }
         handleLogout();
@@ -356,9 +357,12 @@ export function InactivityTimeoutGuard() {
 
   // Listen for server-initiated auto punch-out (e.g. while PC was asleep, throttled, or offline)
   useEffect(() => {
-    const onServerAutoPunchOut = () => {
+    const onServerAutoPunchOut = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
       warningActiveRef.current = false;
       setShowWarning(false);
+      setPunchOutError(null);
+      setPunchOutNoticeReason(detail?.reason || 'inactivity_timeout');
       setShowPunchOutNotice(true);
       try {
         (window as any).electronAPI?.inactivityWarningCleared?.();
@@ -368,12 +372,11 @@ export function InactivityTimeoutGuard() {
     return () => window.removeEventListener('server_auto_punched_out', onServerAutoPunchOut);
   }, []);
 
-  const resolveSystemIdleSeconds = useCallback(async (): Promise<{ idleSec: number | null; electronAPI: any }> => {
+  const resolveSystemIdleSeconds = useCallback(async (): Promise<{ idleSec: number; isOsWide: boolean; electronAPI: any }> => {
     const electronAPI = (window as any).electronAPI;
-    let idleSec: number | null = null;
 
     if (electronAPI && typeof electronAPI.getSystemIdleTime === 'function') {
-      idleSec = latestSystemIdleSecRef.current;
+      let idleSec = typeof latestSystemIdleSecRef.current === 'number' ? latestSystemIdleSecRef.current : 0;
       try {
         const queried = await electronAPI.getSystemIdleTime();
         if (typeof queried === 'number' && !Number.isNaN(queried) && queried >= 0) {
@@ -381,16 +384,21 @@ export function InactivityTimeoutGuard() {
           latestSystemIdleSecRef.current = queried;
         }
       } catch {}
-    } else if (idleDetectorActiveRef.current) {
-      idleSec = systemIdleStartRef.current !== null
+      return { idleSec, isOsWide: true, electronAPI };
+    }
+    if (idleDetectorActiveRef.current) {
+      const idleSec = systemIdleStartRef.current !== null
         ? Math.max(0, Math.floor((Date.now() - systemIdleStartRef.current) / 1000))
         : 0;
       latestSystemIdleSecRef.current = idleSec;
-    } else {
-      latestSystemIdleSecRef.current = null;
+      return { idleSec, isOsWide: true, electronAPI };
     }
 
-    return { idleSec, electronAPI };
+    // Browser fallback when Electron or granted IdleDetector is unavailable:
+    // use real DOM interaction idle so away browser users don't report idle: 0 forever.
+    const domIdleSec = Math.max(0, Math.floor((Date.now() - lastActiveRef.current) / 1000));
+    latestSystemIdleSecRef.current = domIdleSec;
+    return { idleSec: domIdleSec, isOsWide: false, electronAPI };
   }, []);
 
   // Reset local idle tracking cleanly whenever a new punch-in / tracker session starts
@@ -413,10 +421,10 @@ export function InactivityTimeoutGuard() {
     wasPunchedInOrActiveRef.current = isPunchedInOrActive;
   }, [isPunchedIn, activeJobTracker, reportActivityHeartbeat]);
 
-  // Periodic server heartbeat every 30s while punched in so the backend knows exact activity/disconnect time
+  // Periodic server heartbeat every 20s while punched in so the backend knows exact activity/disconnect time
   useEffect(() => {
     const isPunchedInOrActive = isPunchedIn || Boolean(activeJobTracker);
-    if (!inactivityTimeoutEnabled || isAdmin || !isPunchedInOrActive) return;
+    if ((!inactivityTimeoutEnabled && !autoPunchOut) || isAdmin || !isPunchedInOrActive) return;
 
     const sendHeartbeat = async () => {
       const isAuth = localStorage.getItem('isAuthenticated') === 'true';
@@ -426,10 +434,7 @@ export function InactivityTimeoutGuard() {
         return;
       }
       const { idleSec } = await resolveSystemIdleSeconds();
-      // Only send non-zero idle_sec when true OS-wide idle detection (Electron or IdleDetector) is active.
-      // Without OS-wide tracking, a user working in CorelDraw/other apps would look idle inside the browser tab.
-      const resolvedIdleSec = (typeof idleSec === 'number' && idleSec >= 0) ? Math.floor(idleSec) : 0;
-      await reportActivityHeartbeat(resolvedIdleSec);
+      await reportActivityHeartbeat(Math.max(0, Math.floor(idleSec)));
     };
 
     const onVisibilityOrFocus = () => {
@@ -449,12 +454,12 @@ export function InactivityTimeoutGuard() {
       document.removeEventListener('visibilitychange', onVisibilityOrFocus);
       window.removeEventListener('focus', onVisibilityOrFocus);
     };
-  }, [inactivityTimeoutEnabled, isAdmin, isPunchedIn, activeJobTracker, isFieldDutyActive, reportActivityHeartbeat, resolveSystemIdleSeconds]);
+  }, [inactivityTimeoutEnabled, autoPunchOut, isAdmin, isPunchedIn, activeJobTracker, isFieldDutyActive, reportActivityHeartbeat, resolveSystemIdleSeconds]);
 
-  // Periodic check loop for idle inactivity (Admins are completely exempt, and only active when user is punched in)
+  // Periodic check loop for idle inactivity & consecutive max-hours limit (Admins exempt)
   useEffect(() => {
     const isPunchedInOrActive = isPunchedIn || Boolean(activeJobTracker);
-    if (!inactivityTimeoutEnabled || isAdmin || !isPunchedInOrActive) {
+    if ((!inactivityTimeoutEnabled && !autoPunchOut) || isAdmin || !isPunchedInOrActive) {
       if (showWarning) {
         setShowWarning(false);
         warningActiveRef.current = false;
@@ -468,36 +473,27 @@ export function InactivityTimeoutGuard() {
     const interval = setInterval(async () => {
       const isAuth = localStorage.getItem('isAuthenticated') === 'true';
       const currentRole = (localStorage.getItem('userRole') || currentUserRole || '').trim().toLowerCase();
-      if (!isAuth || isFieldDutyActive || currentRole === 'admin') return;
+      if (!isAuth || currentRole === 'admin') return;
+
+      // 1. Consecutive hours limit check (applies even on outdoor field duties)
+      if (autoPunchOut) {
+        const shiftStart = activeJobTracker?.startTime || punchInTime;
+        if (shiftStart && (Date.now() - shiftStart) >= autoPunchOutHoursLimit * 3600 * 1000) {
+          void handleAutoPunchOutRef.current(true, 'max_hours_limit');
+          return;
+        }
+      }
+
+      if (!inactivityTimeoutEnabled || isFieldDutyActive) return;
 
       const { idleSec, electronAPI } = await resolveSystemIdleSeconds();
 
-      // Without OS-wide idle detection, do not trigger auto-punch-out from app-only inactivity
-      if (typeof idleSec !== 'number' || idleSec < 0) {
-        if (warningActiveRef.current) {
-          warningActiveRef.current = false;
-          setShowWarning(false);
-          setSecondsRemaining(WARNING_COUNTDOWN_SECONDS);
-        }
-        return;
-      }
-
-      // If user had system keyboard or mouse activity within last 2 seconds
-      if (idleSec < 2) {
+      // Update lastActiveRef while user is active, ONLY if the warning modal is not currently open
+      if (idleSec < 2 && !warningActiveRef.current) {
         lastActiveRef.current = Date.now();
-        if (warningActiveRef.current) {
-          warningActiveRef.current = false;
-          setShowWarning(false);
-          setSecondsRemaining(WARNING_COUNTDOWN_SECONDS);
-          try {
-            electronAPI?.inactivityWarningCleared?.();
-          } catch {}
-        }
       }
 
-      // OS-wide idle duration (Electron powerMonitor or granted browser IdleDetector)
       const elapsedMs = idleSec * 1000;
-
       const timeoutMs = inactivityTimeoutMinutes * 60 * 1000;
 
       if (elapsedMs >= timeoutMs && !warningActiveRef.current) {
@@ -511,7 +507,7 @@ export function InactivityTimeoutGuard() {
     }, 1000);
 
     return () => clearInterval(interval);
-  }, [inactivityTimeoutEnabled, inactivityTimeoutMinutes, isFieldDutyActive, isAdmin, currentUserRole, isPunchedIn, activeJobTracker, showWarning, resolveSystemIdleSeconds]);
+  }, [inactivityTimeoutEnabled, inactivityTimeoutMinutes, autoPunchOut, autoPunchOutHoursLimit, punchInTime, isFieldDutyActive, isAdmin, currentUserRole, isPunchedIn, activeJobTracker, showWarning, resolveSystemIdleSeconds]);
 
   // Warning countdown timer (pure state decrement; side effect runs separately)
   useEffect(() => {
@@ -624,30 +620,48 @@ export function InactivityTimeoutGuard() {
       {showPunchOutNotice && (
         <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm animate-in fade-in duration-150">
           <div className="bg-white border border-gray-100 shadow-2xl rounded-3xl p-6 sm:p-7 max-w-md w-full text-center overflow-hidden animate-in zoom-in-95 duration-150">
-            <div className="mx-auto w-14 h-14 rounded-2xl bg-amber-100 text-amber-600 flex items-center justify-center mb-4 shadow-inner">
-              <Clock className="w-7 h-7" />
+            <div className={`mx-auto w-14 h-14 rounded-2xl flex items-center justify-center mb-4 shadow-inner ${
+              punchOutError ? 'bg-rose-100 text-rose-600' : 'bg-amber-100 text-amber-600'
+            }`}>
+              {punchOutError ? <AlertTriangle className="w-7 h-7" /> : <Clock className="w-7 h-7" />}
             </div>
             <h3 className="text-xl font-extrabold text-gray-900 mb-1.5">
-              Auto Punch-Out Completed
+              {punchOutError ? 'Auto Punch-Out Failed' : 'Auto Punch-Out Completed'}
             </h3>
-            <p className="text-xs text-gray-600 mb-5 leading-relaxed">
-              You were automatically punched out due to <strong>{inactivityTimeoutMinutes} minutes</strong> of inactivity. Your work time has been safely logged, and your login session remains active.
-            </p>
+            {punchOutError ? (
+              <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl p-3 mb-5 leading-relaxed font-medium">
+                {punchOutError} Your shift may still be open on the server — please check your connection and punch out manually if needed.
+              </p>
+            ) : (
+              <p className="text-xs text-gray-600 mb-5 leading-relaxed">
+                {punchOutNoticeReason === 'max_hours_limit' ? (
+                  <>You were automatically punched out after reaching the <strong>{autoPunchOutHoursLimit} consecutive hours</strong> shift limit.</>
+                ) : (
+                  <>You were automatically punched out due to <strong>{inactivityTimeoutMinutes} minutes</strong> of inactivity.</>
+                )}{' '}
+                Your work time and Daily Progress have been logged, and your login session remains active.
+              </p>
+            )}
             <div className="flex gap-2.5">
+              {!punchOutError && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowPunchOutNotice(false);
+                    openPunchInModal();
+                  }}
+                  className="flex-1 py-2.5 bg-primary hover:bg-primary/90 text-white font-bold text-xs rounded-xl shadow-md transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Clock className="w-4 h-4" /> Punch In Again
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
                   setShowPunchOutNotice(false);
-                  openPunchInModal();
+                  setPunchOutError(null);
                 }}
-                className="flex-1 py-2.5 bg-primary hover:bg-primary/90 text-white font-bold text-xs rounded-xl shadow-md transition-all flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <Clock className="w-4 h-4" /> Punch In Again
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowPunchOutNotice(false)}
-                className="px-4 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold text-xs rounded-xl transition-colors cursor-pointer"
+                className={`${punchOutError ? 'flex-1' : ''} px-4 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold text-xs rounded-xl transition-colors cursor-pointer`}
               >
                 Got It
               </button>
