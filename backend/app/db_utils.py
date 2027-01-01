@@ -264,6 +264,57 @@ async def upsert_doc(
     )
 
 
+async def insert_if_absent_doc(
+    db: AsyncDatabase,
+    collection: str,
+    query: Dict[str, Any],
+    doc: Dict[str, Any],
+    *,
+    pk_field: str = "id",
+    entity: str = "record",
+) -> Tuple[Optional[Dict[str, Any]], bool]:
+    """
+    Atomically insert `doc` only if no document matches `query`.
+    Returns `(doc, True)` when newly inserted, or `(existing_doc, False)` when already present.
+    """
+    coll, scoped_query, ns = _resolve_target(db, collection, query)
+    on_insert = {k: v for k, v in doc.items() if k not in ("_id", "_ns")}
+    pk_val = on_insert.get(pk_field)
+    if ns is not None:
+        on_insert["_ns"] = ns
+        if pk_val is not None:
+            on_insert["_id"] = f"{ns}:{pk_val}"
+    elif pk_val is not None:
+        on_insert["_id"] = pk_val
+
+    try:
+        prev = await run_mongo_op(
+            lambda: coll.find_one_and_update(
+                scoped_query,
+                {"$setOnInsert": on_insert},
+                upsert=True,
+                projection=PROJECTION_NO_ID,
+                return_document=ReturnDocument.BEFORE,
+            ),
+            entity=entity,
+            conflict_status=409,
+        )
+    except HTTPException as exc:
+        if exc.status_code == 409:
+            existing = await find_one_doc(db, collection, query, entity=entity)
+            if existing is None and pk_val is not None:
+                existing = await find_one_doc(db, collection, {pk_field: pk_val}, entity=entity)
+            return existing, False
+        raise
+
+    if prev is None:
+        out = dict(on_insert)
+        out.pop("_id", None)
+        out.pop("_ns", None)
+        return out, True
+    return prev, False
+
+
 async def update_many_docs(
     db: AsyncDatabase,
     collection: str,

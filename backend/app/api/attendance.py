@@ -29,10 +29,12 @@ from app.db_utils import (
     utc_now,
 )
 from app.inactivity import (
+    _parse_ist_timestamp,
     acquire_sweep_or_punch_lock,
     close_open_attendance_session,
     mark_staff_active,
     release_sweep_or_punch_lock,
+    resolve_forgotten_punch_end_ts,
 )
 from app.schemas.attendance import AttendanceCreate, AttendanceUpdate, AttendanceOut
 from app.cache import get_cache, set_cache, invalidate_cache
@@ -467,10 +469,25 @@ async def client_auto_punch_out(
         except (TypeError, ValueError):
             end_ts = now_sec
 
-    emp_lock_r, emp_lock_f = await acquire_sweep_or_punch_lock(staff_id)
+    emp_lock_r, emp_lock_f = await acquire_sweep_or_punch_lock(staff_id, wait_timeout_sec=6.0)
     if emp_lock_r is None and emp_lock_f is None:
-        # Another punch-out / sweep for this staff is running right now; wait briefly or return idempotently
-        await asyncio.sleep(0.5)
+        # Lock could not be obtained cleanly; check if the other holder already closed attendance, never run unlocked
+        remaining_open = await find_all_docs(
+            db,
+            COLL_ATTENDANCE,
+            {
+                "staff_id": staff_id,
+                "status": {"$nin": ["Absent", "Leave", "Holiday"]},
+                "punches": {"$elemMatch": {"$or": [{"out": ""}, {"out": None}, {"out": {"$exists": False}}]}},
+            },
+            entity="attendance",
+        )
+        if not remaining_open:
+            return {"status": "ok", "closed": False, "already_closed": True, "check_out": None}
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Punch-out is already in progress. Please retry in a moment.",
+        )
 
     try:
         open_atts = await find_all_docs(
@@ -501,18 +518,42 @@ async def client_auto_punch_out(
         dp_updated = False
         last_check_out = None
         open_atts.sort(key=lambda a: str(a.get("date") or ""), reverse=True)
-        for att in open_atts:
+        today_ist_date = datetime.now(_IST).date()
+
+        # Only close the newest open record at client `end_ts` (if within today/yesterday);
+        # any older forgotten open punches must be bounded to their own calendar date instead of `now`.
+        for idx, att in enumerate(open_atts):
+            att_date = str(att.get("date") or today_ist_date.isoformat()).strip()[:10]
+            try:
+                day_age = (today_ist_date - dt_date.fromisoformat(att_date)).days
+            except ValueError:
+                day_age = 0
+
+            punches = att.get("punches") or []
+            open_list = [p for p in punches if isinstance(p, dict) and not p.get("out")]
+            first_open_in = (open_list[-1].get("in") if open_list else None) or att.get("check_in") or "09:00"
+            att_in_ts = _parse_ist_timestamp(att_date, first_open_in, end_ts)
+
+            is_old_backlog = idx > 0 or day_age >= 2
+            if is_old_backlog:
+                row_end_ts = resolve_forgotten_punch_end_ts(emp_doc, att_date, att_in_ts, now_sec)
+                row_desc = "Auto punch-out by server (forgotten earlier shift cleanup)"
+            else:
+                row_end_ts = end_ts
+                row_desc = worklog_desc
+
             res = await close_open_attendance_session(
                 db,
                 att,
                 emp_doc,
-                end_ts=end_ts,
-                worklog_description=worklog_desc,
+                end_ts=row_end_ts,
+                worklog_description=row_desc,
                 field_duties_map=field_duties_map,
             )
             if res["closed"]:
                 closed_any = True
-                last_check_out = res["check_out"]
+                if idx == 0:
+                    last_check_out = res["check_out"]
             if res["jobs_updated"]:
                 jobs_updated = True
             if res["dp_updated"]:
