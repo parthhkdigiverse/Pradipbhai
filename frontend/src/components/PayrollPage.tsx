@@ -5,6 +5,7 @@ import { useSettings } from '../context/SettingsContext';
 import { useToast } from '../context/ToastContext';
 import { formatDate } from '../utils/dateFormatter';
 import { numberToWords } from '../utils/numberToWords';
+import { printHtmlDocument } from '../utils/printHtml';
 import { SearchableSelect } from './SearchableSelect';
 import { SalaryCertificateModal } from './SalaryCertificateModal';
 import {
@@ -1884,16 +1885,7 @@ export function PayrollPage() {
                       <span>www.alphacreativehub.com</span>
                     </div>
                   </body></html>`;
-                  const printWin = window.open('', '_blank', 'width=860,height=960');
-                  if (printWin) {
-                    printWin.document.open();
-                    printWin.document.write(html);
-                    printWin.document.close();
-                    printWin.focus();
-                    setTimeout(() => { printWin.print(); }, 250);
-                  } else {
-                    window.print();
-                  }
+                  printHtmlDocument(html, 'width=860,height=960');
                 }}
                 className="px-5 py-2.5 bg-primary hover:bg-primary/90 text-white rounded-xl text-sm font-bold shadow-lg shadow-primary/20 hover:shadow-xl hover:shadow-primary/30 transition-all hover:-translate-y-0.5 flex items-center gap-2 cursor-pointer"
               >

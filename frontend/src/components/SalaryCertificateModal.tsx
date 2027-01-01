@@ -1,5 +1,6 @@
 import { useState, useMemo } from 'react';
 import { X, Printer, FileCheck, Calendar, IndianRupee, RotateCcw } from 'lucide-react';
+import { printHtmlDocument } from '../utils/printHtml';
 
 export type CertificatePeriodPreset =
   | 'last_1'
@@ -476,18 +477,7 @@ export function SalaryCertificateModal({
       </div>
     </body></html>`;
 
-    const printWin = window.open('', '_blank', 'width=860,height=960');
-    if (printWin) {
-      printWin.document.open();
-      printWin.document.write(html);
-      printWin.document.close();
-      printWin.focus();
-      setTimeout(() => {
-        printWin.print();
-      }, 250);
-    } else {
-      window.print();
-    }
+    printHtmlDocument(html, 'width=860,height=960');
   };
 
   const PERIOD_OPTIONS: { id: CertificatePeriodPreset; label: string }[] = [

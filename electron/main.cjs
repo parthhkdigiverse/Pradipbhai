@@ -71,13 +71,13 @@ function createWindow() {
     mainWindow.show();
   });
 
-  // 2. Open external links in user's default browser
+  // 2. Open external links in user's default browser (allow about:blank for PDF print popups)
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (!url.startsWith('https://alpha.hkdigiverse.com')) {
-      shell.openExternal(url);
-      return { action: 'deny' };
+    if (!url || url === 'about:blank' || url.startsWith('https://alpha.hkdigiverse.com')) {
+      return { action: 'allow' };
     }
-    return { action: 'allow' };
+    shell.openExternal(url);
+    return { action: 'deny' };
   });
 
   // 3. Navigate to Cloud CRM when ready

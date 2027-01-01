@@ -4,6 +4,7 @@ import { useData } from '../context/DataContext';
 import { useSettings } from '../context/SettingsContext';
 import { formatDate } from '../utils/dateFormatter';
 import { expandLeaveDates } from '../utils/leavePayrollUtils';
+import { printHtmlDocument } from '../utils/printHtml';
 import { SearchableSelect, sortSelectOptions } from './SearchableSelect';
 
 function parseHHMMToMinutes(raw?: string | null): number | null {
@@ -1285,16 +1286,7 @@ export function AttendancePage() {
                         </table>
                         </body></html>`;
 
-                      const printWin = window.open('', '_blank', 'width=960,height=920');
-                      if (printWin) {
-                        printWin.document.open();
-                        printWin.document.write(html);
-                        printWin.document.close();
-                        printWin.focus();
-                        setTimeout(() => { printWin.print(); }, 250);
-                      } else {
-                        window.print();
-                      }
+                      printHtmlDocument(html, 'width=960,height=920');
                     }}
                     className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-sm transition-colors flex items-center gap-1.5 cursor-pointer"
                   >
